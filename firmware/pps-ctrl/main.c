@@ -24,6 +24,7 @@
 #include "ch32fun.h"
 
 #include "app/console.h"
+#include "app/ctl.h"
 #include "lib/out.h"
 #include "pd/pd_phy.h"
 #include "pd/pd_policy.h"
@@ -51,7 +52,8 @@ int main( void )
 	out_init();
 	phy_init();
 	pe_init( &s_pe );
-	console_init( &s_pe, resetFlags );
+	ctl_init( &s_pe, resetFlags );
+	console_init();
 
 	out_printf( "pps-ctrl %s build %s\r\n", FW_VERSION, BUILD_DATE );
 	if ( PPS_V_FLOOR_MV > 0u )

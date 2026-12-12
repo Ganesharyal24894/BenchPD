@@ -24,7 +24,8 @@ CH32FUN := ../ch32fun/ch32fun
 # Do not add extralibs/usbd.c: it turns off the SDI debug pins (usbd.c
 # line 68). The SDI link is the only control channel.
 ADDITIONAL_C_FILES := src/lib/crc32.c src/pd/pd_msg.c src/board/pd_phy.c src/pd/pd_policy.c \
-	src/app/cmd.c src/lib/out.c src/app/console.c src/board/sdi.c src/pd/pps_limits.c
+	src/app/cmd.c src/lib/out.c src/app/console.c src/board/sdi.c src/pd/pps_limits.c \
+	src/app/ctl.c src/app/report.c
 
 # Compiler (pd-detect decision D13).
 XPACK := $(HOME)/toolchains/xpack-riscv-none-elf-gcc-15.2.0-1
@@ -72,7 +73,7 @@ flash : check $(MINICHLINK)/minichlink
 # link error.
 SRC_LIB := src/lib/crc32.c src/lib/out.c
 SRC_PD  := src/pd/pd_msg.c src/pd/pps_limits.c src/pd/pd_policy.c
-SRC_APP := src/app/cmd.c src/app/console.c
+SRC_APP := src/app/cmd.c src/app/ctl.c src/app/report.c src/app/console.c
 SRC_BOARD := src/board/pd_phy.c src/board/sdi.c
 
 HOST_CC ?= cc

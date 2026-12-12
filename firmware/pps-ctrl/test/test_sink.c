@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "app/console.h"
+#include "app/ctl.h"
 #include "lib/out.h"
 #include "pd/pd_msg.h"
 #include "pd/pd_policy.h"
@@ -126,7 +127,8 @@ static void test_policy_refuse( void )
 	stub_reset();
 	out_init();
 	pe_init( &s_pe );
-	console_init( &s_pe, 0 );
+	ctl_init( &s_pe, 0 );
+	console_init();
 	step();
 	console_exec( "set 9 1.5" );
 	CHECK( strstr( take_text(), "no Source_Capabilities yet" ) != 0 );

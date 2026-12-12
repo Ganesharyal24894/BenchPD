@@ -1,6 +1,7 @@
 // Host test fixture for the sink policy engine. See sink_fixture.h.
 
 #include "app/console.h"
+#include "app/ctl.h"
 #include "lib/out.h"
 #include "sink_fixture.h"
 #include "test.h"
@@ -37,7 +38,8 @@ void bring_up( void )
 	stub_reset();
 	out_init();
 	pe_init( &s_pe );
-	console_init( &s_pe, 0x08000000u );
+	ctl_init( &s_pe, 0x08000000u );
+	console_init();
 	step();
 	CHECK( s_pe.state == PE_WAIT_CAPS );
 	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
