@@ -7,6 +7,7 @@
 #include "app/console.h"
 #include "lib/out.h"
 #include "pd/pd_phy.h"
+#include "pd/pps_limits.h"
 
 #ifndef FW_VERSION
 #define FW_VERSION "0.0.0"
