@@ -19,7 +19,7 @@
 
 #include "app/console.h"
 #include "lib/out.h"
-#include "sdi.h"
+#include "board/sdi.h"
 
 void sdi_init( void )
 {

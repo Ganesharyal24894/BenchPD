@@ -27,7 +27,7 @@
 #include "lib/out.h"
 #include "pd/pd_phy.h"
 #include "pd/pd_policy.h"
-#include "sdi.h"
+#include "board/sdi.h"
 
 #ifndef FW_VERSION
 #define FW_VERSION "0.0.0"
