@@ -1,0 +1,384 @@
+#!/usr/bin/env python3
+"""pdlog: read the PD-Detect records from the board over USB CDC.
+
+The tool finds the board only by USB ID 1209:d035 and the product string.
+It never opens a /dev/ttyUSB* port. It uses the Python 3 standard library only.
+"""
+
+import argparse
+import errno
+import glob
+import os
+import select
+import sys
+import termios
+import time
+
+# Board identity (decisions D18 and S1). The S1 bring-up firmware uses the
+# product "PD-Detect bringup". The main firmware uses "PD-Detect".
+BOARD_VID = "1209"
+BOARD_PID = "d035"
+BOARD_PRODUCTS = ("PD-Detect", "PD-Detect bringup")
+
+# USB IDs of the WCH ISP bootloader (D21, D25).
+BOOTLOADER_IDS = (("1a86", "55e0"), ("4348", "55e0"))
+
+# Paths. The tool scans only these places.
+SYSFS_TTY = "/sys/class/tty"
+SYSFS_USB = "/sys/bus/usb/devices"
+DEV_DIR = "/dev"
+TTY_PREFIX = "ttyACM"
+FORBIDDEN_PREFIX = "ttyUSB"
+
+# Times in seconds.
+IDLE_TIMEOUT = 3.0      # stop when no data comes for this time
+BOOTLOADER_WAIT = 5.0   # time for the bootloader to appear on the USB bus
+WRITE_TIMEOUT = 2.0     # time to send one command
+
+# Lines that the board must not get through the test mode (--cmd).
+# Use the subcommands for them, because they ask for "yes" first.
+PROTECTED_CMDS = ("erase all records", "bootloader")
+
+COMMANDS = {
+    "dump": "dump",
+    "info": "info",
+    "erase": "erase all records",
+    "bootloader": "bootloader",
+}
+
+
+class PdlogError(Exception):
+    """An error that stops the tool with a message and exit code 1."""
+
+
+def log(msg):
+    print("pdlog: " + msg, file=sys.stderr, flush=True)
+
+
+def read_attr(path):
+    """Return the text of one sysfs attribute file, or None."""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def is_forbidden_name(name):
+    return os.path.basename(name).startswith(FORBIDDEN_PREFIX)
+
+
+def check_port_path(path):
+    """Refuse a path that is not a ttyACM port, or that points to a ttyUSB port."""
+    if is_forbidden_name(path) or is_forbidden_name(os.path.realpath(path)):
+        raise PdlogError("refused: %s is a ttyUSB port. pdlog never opens ttyUSB ports." % path)
+    if not os.path.basename(path).startswith(TTY_PREFIX):
+        raise PdlogError("refused: %s is not a %s port." % (path, TTY_PREFIX))
+
+
+def usb_device_dir(tty_dir):
+    """Find the sysfs folder of the USB device that owns a tty.
+
+    Start at <tty>/device (the USB interface) and go up until a folder
+    has the file idVendor.
+    """
+    dev_link = os.path.join(tty_dir, "device")
+    if not os.path.exists(dev_link):
+        return None
+    d = os.path.realpath(dev_link)
+    for _ in range(6):
+        if os.path.isfile(os.path.join(d, "idVendor")):
+            return d
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+    return None
+
+
+def find_boards():
+    """Return a list of (tty name, product) for each board that matches."""
+    found = []
+    for tty_dir in sorted(glob.glob(os.path.join(SYSFS_TTY, TTY_PREFIX + "*"))):
+        name = os.path.basename(tty_dir)
+        if is_forbidden_name(name) or not name.startswith(TTY_PREFIX):
+            continue
+        usb_dir = usb_device_dir(tty_dir)
+        if usb_dir is None:
+            continue
+        vid = read_attr(os.path.join(usb_dir, "idVendor"))
+        pid = read_attr(os.path.join(usb_dir, "idProduct"))
+        product = read_attr(os.path.join(usb_dir, "product"))
+        if vid == BOARD_VID and pid == BOARD_PID and product in BOARD_PRODUCTS:
+            found.append((name, product))
+    return found
+
+
+def find_port():
+    """Return the /dev path and the product string of the one board."""
+    boards = find_boards()
+    if not boards:
+        raise PdlogError(
+            "no board found. Expected USB %s:%s with product %s on a %s port. "
+            "Connect the board and try again."
+            % (BOARD_VID, BOARD_PID, " or ".join('"%s"' % p for p in BOARD_PRODUCTS), TTY_PREFIX))
+    if len(boards) > 1:
+        names = ", ".join("%s (%s)" % b for b in boards)
+        raise PdlogError("more than one board found: %s. Connect only one board." % names)
+    name, product = boards[0]
+    path = os.path.join(DEV_DIR, name)
+    check_port_path(path)
+    return path, product
+
+
+def find_bootloaders():
+    """Return a list of 'name vid:pid' for each WCH bootloader in sysfs."""
+    found = []
+    for dev_dir in sorted(glob.glob(os.path.join(SYSFS_USB, "*"))):
+        vid = read_attr(os.path.join(dev_dir, "idVendor"))
+        pid = read_attr(os.path.join(dev_dir, "idProduct"))
+        if (vid, pid) in BOOTLOADER_IDS:
+            found.append("%s %s:%s" % (os.path.basename(dev_dir), vid, pid))
+    return found
+
+
+def set_raw(fd):
+    """Set raw mode: no echo, no line edit, no character change, 8 data bits."""
+    attrs = termios.tcgetattr(fd)
+    iflag, oflag, cflag, lflag = attrs[0], attrs[1], attrs[2], attrs[3]
+    iflag &= ~(termios.IGNBRK | termios.BRKINT | termios.PARMRK | termios.ISTRIP
+               | termios.INLCR | termios.IGNCR | termios.ICRNL
+               | termios.IXON | termios.IXOFF | termios.IXANY)
+    oflag &= ~termios.OPOST
+    lflag &= ~(termios.ECHO | termios.ECHOE | termios.ECHOK | termios.ECHONL
+               | termios.ICANON | termios.ISIG | termios.IEXTEN)
+    cflag &= ~(termios.CSIZE | termios.PARENB)
+    cflag |= termios.CS8 | termios.CREAD | termios.CLOCAL
+    cc = list(attrs[6])
+    cc[termios.VMIN] = 0
+    cc[termios.VTIME] = 0
+    termios.tcsetattr(fd, termios.TCSANOW,
+                      [iflag, oflag, cflag, lflag, attrs[4], attrs[5], cc])
+
+
+def open_port(path):
+    """Open the port with O_NOCTTY, set raw mode and discard old input."""
+    check_port_path(path)
+    fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        set_raw(fd)
+        termios.tcflush(fd, termios.TCIFLUSH)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def write_all(fd, data):
+    end = time.monotonic() + WRITE_TIMEOUT
+    while data:
+        left = end - time.monotonic()
+        if left <= 0:
+            raise PdlogError("timeout: the board did not take the command.")
+        _, w, _ = select.select([], [fd], [], left)
+        if not w:
+            continue
+        try:
+            n = os.write(fd, data)
+        except BlockingIOError:
+            continue
+        data = data[n:]
+
+
+class LineReader:
+    """Collect bytes, print each full line, and find the END line."""
+
+    def __init__(self, out):
+        self.out = out
+        self.buf = b""
+        self.lines = 0
+
+    def feed(self, data):
+        """Print the full lines in data. Return True at the END line."""
+        self.buf += data
+        while b"\n" in self.buf:
+            raw, self.buf = self.buf.split(b"\n", 1)
+            text = raw.decode("utf-8", errors="replace").rstrip("\r")
+            print(text, file=self.out, flush=True)
+            self.lines += 1
+            words = text.split()
+            if words and words[0] == "END":
+                return True
+        return False
+
+    def flush(self):
+        """Print a last line that has no newline."""
+        if self.buf:
+            text = self.buf.decode("utf-8", errors="replace").rstrip("\r")
+            print(text, file=self.out, flush=True)
+            self.lines += 1
+            self.buf = b""
+
+
+def read_chunk(fd, wait):
+    """Wait for data. Return bytes, b"" for no data, or None if the port is gone."""
+    r, _, _ = select.select([fd], [], [], wait)
+    if not r:
+        return b""
+    try:
+        data = os.read(fd, 4096)
+    except BlockingIOError:
+        return b""
+    except OSError as e:
+        if e.errno in (errno.EIO, errno.ENODEV, errno.ENXIO):
+            return None
+        raise
+    if data == b"":
+        return None  # hang-up: the device left the bus
+    return data
+
+
+def read_reply(fd, out):
+    """Read up to the END line, or until no data comes for IDLE_TIMEOUT."""
+    reader = LineReader(out)
+    last = time.monotonic()
+    while True:
+        left = IDLE_TIMEOUT - (time.monotonic() - last)
+        if left <= 0:
+            reader.flush()
+            return False, "no END line from the board (no data for %g s)." % IDLE_TIMEOUT
+        data = read_chunk(fd, left)
+        if data is None:
+            reader.flush()
+            return False, "the board left the USB bus before the END line."
+        if data:
+            last = time.monotonic()
+            if reader.feed(data):
+                return True, ""
+
+
+def confirm(question):
+    """Ask the user to type yes. Return True only for the answer "yes"."""
+    sys.stderr.write(question + ' Type "yes" to continue: ')
+    sys.stderr.flush()
+    answer = sys.stdin.readline()
+    return answer.strip() == "yes"
+
+
+def run_command(line, out):
+    """Send one command line and print the reply. Return the exit code."""
+    path, product = find_port()
+    fd = open_port(path)
+    try:
+        write_all(fd, line.encode("ascii") + b"\n")
+        ok, why = read_reply(fd, out)
+    finally:
+        os.close(fd)
+    if not ok:
+        log(why)
+        return 1
+    return 0
+
+
+def run_bootloader(out, yes):
+    """Send the bootloader command and wait for the WCH bootloader in sysfs."""
+    before = find_bootloaders()
+    if before:
+        raise PdlogError(
+            "a WCH bootloader is already on the USB bus (%s). Disconnect it first."
+            % ", ".join(before))
+    path, product = find_port()
+    if not yes and not confirm("The board stops and starts the USB bootloader."):
+        log("stopped. Nothing was sent.")
+        return 1
+    fd = open_port(path)
+    try:
+        write_all(fd, b"bootloader\n")
+        reader = LineReader(out)
+        end = time.monotonic() + BOOTLOADER_WAIT
+        while time.monotonic() < end:
+            if fd is not None:
+                data = read_chunk(fd, 0.1)
+                if data is None:
+                    reader.flush()
+                    os.close(fd)
+                    fd = None
+                elif data:
+                    reader.feed(data)
+            else:
+                time.sleep(0.1)
+            found = find_bootloaders()
+            if found:
+                reader.flush()
+                print("BOOTLOADER FOUND %s" % ", ".join(found), file=out, flush=True)
+                return 0
+        reader.flush()
+    finally:
+        if fd is not None:
+            os.close(fd)
+    log("the bootloader (1a86:55e0 or 4348:55e0) did not appear in %g s. "
+        "Hold BOOT and reconnect the board, then run make flash-boot." % BOOTLOADER_WAIT)
+    return 1
+
+
+def build_parser():
+    p = argparse.ArgumentParser(
+        prog="pdlog",
+        usage="pdlog [info | erase | bootloader [--yes]] [--cmd TEXT]",
+        description="Read the PD-Detect records from the board over USB "
+                    "(USB ID 1209:d035). pdlog never opens a ttyUSB port.",
+        epilog="commands:\n"
+               "  (none)      print all records (sends \"dump\")\n"
+               "  info        print the board status (sends \"info\")\n"
+               "  erase       erase all records (asks for \"yes\")\n"
+               "  bootloader  start the USB bootloader (asks for \"yes\")\n"
+               "exit code: 0 if the board sent the END line "
+               "(bootloader: if the bootloader appeared), else 1.",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("command", nargs="?", choices=sorted(COMMANDS),
+                   help=argparse.SUPPRESS)
+    p.add_argument("--yes", action="store_true",
+                   help="bootloader only: do not ask for \"yes\"")
+    p.add_argument("--cmd", metavar="TEXT",
+                   help="test mode: send TEXT and a newline, print the reply")
+    return p
+
+
+def main(argv=None, out=None):
+    out = out or sys.stdout
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.cmd is not None and args.command is not None:
+        parser.error("use --cmd or a command, not both")
+    if args.yes and args.command != "bootloader":
+        parser.error("--yes is only for the bootloader command")
+    try:
+        if args.cmd is not None:
+            text = args.cmd
+            if "\n" in text or "\r" in text or not text.strip():
+                parser.error("--cmd needs one line of text")
+            if text.strip() in PROTECTED_CMDS:
+                parser.error("use the subcommand for \"%s\"" % text.strip())
+            return run_command(text, out)
+        command = args.command or "dump"
+        if command == "bootloader":
+            return run_bootloader(out, args.yes)
+        if command == "erase":
+            find_port()  # stop before the question if there is no board
+            if not confirm("This erases all records on the board."):
+                log("stopped. Nothing was erased.")
+                return 1
+        return run_command(COMMANDS[command], out)
+    except PdlogError as e:
+        log(str(e))
+        return 1
+    except KeyboardInterrupt:
+        log("stopped by the user.")
+        return 1
+    except OSError as e:
+        log("error: %s" % e)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

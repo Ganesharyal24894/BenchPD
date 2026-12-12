@@ -1,0 +1,124 @@
+// USB PD sink policy engine with PPS (PD32 section 9.2.4, Figure 9.18).
+//
+// The main loop calls pe_step(). The policy engine sends through pd_phy.h
+// and prints through out.h, always after a send, never before one.
+
+#ifndef PD_POLICY_H
+#define PD_POLICY_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "pd_msg.h"
+
+// Times. Each value is inside the range of PD32 Table 7.9.
+#define T_SINK_WAIT_CAP_MS    620u  // tTypeCSinkWaitCap 310-620 ms
+#define T_SENDER_RESPONSE_MS  40u   // tSenderResponse 27-50 ms
+#define T_PS_TRANSITION_MS    550u  // tPSTransition (SPR) 450-550 ms
+#define T_SINK_REQUEST_MS     200u  // tSinkRequest at least 100 ms
+#define T_PPS_KEEPALIVE_MS    5000u // requirements.md; tPPSRequest at most 10 s
+// If Rp stays at SinkTxNG, a PPS keep-alive waits up to this time after the
+// last PS_RDY, then goes out anyway, so that the source does not reach
+// tPPSTimeout (12-15 s). See impl-notes.md.
+#define T_PPS_FORCE_MS        9000u
+#define N_HARD_RESET_COUNT    2u    // nHardResetCount (PD32 Table 7.11)
+
+// Policy engine states (names follow PD32 9.2.4).
+#define PE_DISCONNECTED     0 // no attach yet
+#define PE_WAIT_CAPS        1 // PE_SNK_Wait_for_Capabilities
+#define PE_WAIT_ACCEPT      2 // PE_SNK_Select_Capability
+#define PE_WAIT_PS_RDY      3 // PE_SNK_Transition_Sink
+#define PE_READY            4 // PE_SNK_Ready
+#define PE_WAIT_SR_ACCEPT   5 // PE_SNK_Send_Soft_Reset (PD32 9.2.5.2)
+
+#define CT_NONE  0
+#define CT_FIXED 1
+#define CT_PPS   2
+
+typedef struct
+{
+	uint8_t kind; // CT_*
+	uint8_t pos;  // object position 1..7
+	uint16_t mv;  // fixed: PDO voltage; PPS: output voltage
+	uint16_t ma;  // operating current (PPS: the current limit)
+	uint32_t rdo;
+} pd_contract_t;
+
+// Why a Request was sent.
+#define REQ_CAPS      0 // answer to Source_Capabilities
+#define REQ_USER      1 // "set" or "5v" command
+#define REQ_KEEPALIVE 2 // PPS keep-alive
+
+typedef struct
+{
+	uint32_t capsRx;
+	uint32_t requests;
+	uint32_t keepAlive;
+	uint32_t accept;
+	uint32_t reject;
+	uint32_t wait;
+	uint32_t psRdy;
+	uint32_t hardResetRx;
+	uint32_t hardResetTx;
+	uint32_t softResetRx;
+	uint32_t softResetTx;
+	uint32_t txFail;
+	uint32_t notSupported;
+	uint32_t sinkCapTx;
+	uint32_t sinkTxNg;      // sink AMS delayed by Rp = SinkTxNG
+	uint32_t sinkTxForced;  // keep-alive sent with Rp = SinkTxNG (T_PPS_FORCE_MS)
+	uint32_t protocolErr;
+} pe_counts_t;
+
+typedef struct
+{
+	uint8_t state;
+	uint8_t rev; // PD_REV_20 or PD_REV_30 (after Source_Capabilities)
+	uint16_t capsHeader;
+	uint8_t npdo; // 0: no Source_Capabilities since the last reset
+	uint32_t pdo[PD_MAX_OBJ];
+
+	pd_contract_t active;  // explicit contract now in place
+	pd_contract_t pending; // contract in the Request that was sent last
+	pd_contract_t target;  // what the user wants (fixed 5 V or a PPS point)
+	bool targetPending;    // target differs from active: send a Request
+	uint8_t reqReason;     // REQ_* of the pending Request
+
+	uint32_t stateMs;      // time of the state entry
+	uint32_t readyMs;      // time of the last entry to PE_READY
+	uint32_t notBeforeMs;  // no Request before this time (after Wait)
+	bool ngActive;         // Rp = SinkTxNG seen, AMS delayed
+	uint32_t ngCheckMs;    // time of the last Rp check
+	bool capsReqDue;       // Request for Source_Capabilities not sent yet
+	pd_contract_t capsReq; // that Request
+	bool softResetTried;   // SinkWaitCap path: Soft_Reset already sent
+	uint8_t hardResetCount; // HardResetCounter (PD32 9.2.4.8)
+	bool gaveUp;           // SinkWaitCap path ended (source not responsive)
+
+	pe_counts_t c;
+} pe_t;
+
+void pe_init( pe_t *pe );
+
+// One step: Hard Reset signals, received messages, timers, user requests.
+void pe_step( pe_t *pe, uint32_t nowMs );
+
+// User request results.
+#define PE_REQ_OK      0
+#define PE_REQ_BUSY    1 // negotiation in progress
+#define PE_REQ_NO_CAPS 2 // no Source_Capabilities yet
+#define PE_REQ_REV20   3 // PPS needs Revision 3.0
+#define PE_REQ_SAME    4 // already the active contract
+#define PE_REQ_BAD_PDO 5 // PDO 1 is not a fixed 5 V PDO
+#define PE_REQ_REFUSED 6 // set point outside the limits (see sel)
+
+// Ask for a PPS set point. mv and ma must be rounded to 20 mV and 50 mA.
+// No Request goes out if the result is not PE_REQ_OK.
+int pe_request_pps( pe_t *pe, uint16_t mv, uint16_t ma, pd_sel_t *sel );
+
+// Ask for the fixed 5 V PDO 1.
+int pe_request_5v( pe_t *pe );
+
+const char *pe_state_name( uint8_t state );
+
+#endif

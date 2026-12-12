@@ -1,0 +1,16 @@
+# Firmware build outputs
+*.bin
+*.elf
+*.hex
+*.lst
+*.map
+**/test/test_host
+**/test/test_host_*
+
+# Pinned SDK build outputs
+firmware/ch32fun/ch32fun/generated_*.ld
+firmware/ch32fun/minichlink/minichlink
+
+# Python
+__pycache__/
+*.pyc

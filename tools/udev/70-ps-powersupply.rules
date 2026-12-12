@@ -1,0 +1,13 @@
+# ps-powerSupply: USB access for the CH32X035 board (decision D16).
+# Install: copy this file to /etc/udev/rules.d/, then reload the udev rules.
+
+# CH32X035 USB ISP bootloader (two possible IDs). Access without sudo.
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55e0", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="4348", ATTRS{idProduct}=="55e0", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+
+# Board firmware (CDC ACM, decision D18). ModemManager must not probe this port.
+ATTRS{idVendor}=="1209", ATTRS{idProduct}=="d035", ENV{ID_MM_DEVICE_IGNORE}="1"
+
+# WCH-LinkE probe (RV mode 8010, DAP mode 8012). Access without sudo for minichlink.
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="8010", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="8012", MODE="0660", GROUP="plugdev", TAG+="uaccess"

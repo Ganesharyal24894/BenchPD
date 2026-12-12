@@ -1,0 +1,117 @@
+# pps-ctrl
+
+USB PD PPS sink firmware for the WeAct CH32X035F8U6 board. The board asks
+the charger for a PPS voltage and current limit. You control it from the
+WCH-LinkE debug terminal.
+
+Contract: `notes/pps-control/requirements.md`. Design notes:
+`notes/pps-control/impl-notes.md`.
+
+## What it does
+
+- At plug-in, the board requests the fixed 5 V PDO 1. It never requests a
+  fixed PDO above 5 V.
+- A `set` command requests a PPS APDO with your voltage and current limit.
+- In PPS mode, the board sends the same Request each 5 s (keep-alive).
+- After a Hard Reset or a restart, the output goes back to 5 V.
+
+## Build
+
+You need the xPack RISC-V GCC in
+`~/toolchains/xpack-riscv-none-elf-gcc-15.2.0-1/` (as for
+`firmware/pd-detect/`).
+
+```
+cd firmware/pps-ctrl
+make          # build and run the checks; no flash
+make test     # host tests, no board
+```
+
+`make` fails if a check fails:
+- The project files compile with `-Wall -Wextra -Werror`.
+- `check_pps.sh`: no write to `AFIO->PCFR1`, no sleep instruction, no
+  `usbd.c`, and no blocking ch32fun print function in the ELF.
+- `main.bin` is at most 32 KB.
+
+Build option `PPS_V_FLOOR_MV`: the lowest PPS voltage in mV. The default
+is 0, which means the APDO minimum. With SB1 open, use 4000:
+
+```
+make PPS_V_FLOOR_MV=4000
+```
+
+## Connect the WCH-LinkE
+
+| WCH-LinkE | Board |
+|---|---|
+| SWDIO (DIO) | PC18 |
+| SWCLK (CLK) | PC19 |
+| GND | GND |
+
+Do not connect the WCH-LinkE 3V3 or 5V pins. The board gets its power from
+the USB-C charger only.
+
+## Flash
+
+1. Connect the board to the charger.
+2. Connect the WCH-LinkE as in the table above.
+3. Run `make flash`.
+
+`make flash` runs the checks, then
+`../ch32fun/minichlink/minichlink -w main.bin flash -b`. The chip restarts
+after the write. During the write the chip is halted and sends no
+keep-alive. A charger in PPS mode then sends a Hard Reset, and VBUS goes to
+0 V and back to 5 V.
+
+## Terminal
+
+```
+make terminal      # or: ../ch32fun/minichlink/minichlink -T
+```
+
+The terminal start restarts the chip (minichlink `-T` does a reboot). The
+output then goes back to 5 V: about 0.6 s after the restart the board sends
+a Soft_Reset, the charger sends its capabilities again, and the board
+requests 5 V.
+
+The terminal does not show the keys that you type. The board shows each
+command line after you push Enter (`> set 9.00 1.50`).
+
+## Commands
+
+| Command | Action |
+|---|---|
+| `set <V> <A>` | PPS voltage and current limit, for example `set 9.00 1.50`. |
+| `5v` | Back to the fixed 5 V PDO 1. |
+| `status` | PDOs, contract, set point, counts, reset reason of this boot. |
+| `caps` | Decoded PDO list with the allowed set ranges. |
+| `help` | Command list. |
+
+`set` rounds the voltage to 20 mV and the current to 50 mA (nearest step,
+half step up). Then it chooses a PPS APDO that covers both values. If two
+APDOs cover them, it uses the one with the lower maximum voltage.
+
+Replies:
+- `OK request PPS APDO<n> <V> <A>`: the Request goes out. `PD: PS_RDY.
+  Contract: ...` follows when the charger has changed the output.
+- `REFUSED ...`: no Request goes out. VBUS does not change.
+- `PD: Reject. Contract stays: ...`: the charger refused. VBUS does not
+  change.
+
+## Limits
+
+- Voltage: the APDO minimum (or `PPS_V_FLOOR_MV`, if higher) to the APDO
+  maximum, in 20 mV steps.
+- Current limit: 1.00 A to the APDO maximum, in 50 mA steps.
+- Only PPS APDOs that the charger offers. Only fixed PDO 1 (5 V).
+- With SB1 open, keep VBUS at 4.0 V or more (research.md P4). Below that,
+  the MCU supply can fall below 3.0 V, the keep-alive stops and the charger
+  resets.
+- Connect the load to P1 pin 1 (VBUS) and GND, not to P1 pin 2 (VCC).
+- The `status` counts start at 0 after each restart. A Hard Reset takes
+  VBUS to 0 V, so the board restarts and the counts are lost. The reset
+  reason shows `POR` after such a restart.
+- No PD 2.0 PPS: a PD 2.0 charger has no APDOs.
+- The firmware works the same with or without the WCH-LinkE. With no
+  debugger, the text stays in a 2 KB RAM buffer. When the buffer is full,
+  new text is dropped (`status` shows the count as `out_dropped`).
