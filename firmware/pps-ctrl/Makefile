@@ -7,8 +7,13 @@
 #                  ch32fun.mk). The chip restarts after the write.
 # make terminal    Open the SDI terminal (minichlink -T, ch32fun.mk). This
 #                  restarts the chip (see README.md).
-# make test        Build and run the host tests in test/ (no board).
+# make test        Build and run the host tests in test/ (no board), one
+#                  binary per layer (test/test_host_*).
 # make clean       Remove the build outputs in this folder.
+#
+# Sources: main.c and funconfig.h in this folder; the layers in src/lib,
+# src/pd, src/app and src/board (see README.md, Folders). The source lists
+# below are explicit.
 #
 # Build option:
 #   PPS_V_FLOOR_MV=<mV>  lowest PPS set point voltage (default 0: the APDO

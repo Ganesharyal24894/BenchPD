@@ -30,8 +30,28 @@ make test     # host tests, no board
 `make` fails if a check fails:
 - The project files compile with `-Wall -Wextra -Werror`.
 - `check_pps.sh`: no write to `AFIO->PCFR1`, no sleep instruction, no
-  `usbd.c`, and no blocking ch32fun print function in the ELF.
+  `usbd.c`, and no blocking ch32fun print function in the ELF. It reads
+  all source folders except `test/`. It also checks the layer include
+  rules (see Folders).
 - `main.bin` is at most 32 KB.
+
+`make test` builds one host binary per layer (`test/test_host_lib`,
+`test_host_pd_msg`, `test_host_pps_limits`, `test_host_cmd`,
+`test_host_sink`). Each binary links only the sources of its layers.
+
+## Folders
+
+| Folder or file | Content | May include |
+|---|---|---|
+| `main.c` | Start-up and main loop; connects the modules. | all layers, `ch32fun.h` |
+| `funconfig.h` | ch32fun options. It must stay in this folder. | - |
+| `src/lib/` | Small helpers: CRC-32, text output ring, text port types. | C headers only (`out.c` also `ch32fun.h`) |
+| `src/pd/` | USB PD logic: messages, set-point limits, PHY port (`pd_phy.h`), sink policy engine. No hardware access. | `lib/`, `pd/` |
+| `src/app/` | User control: command parser, control API (`ctl`), caps and status text (`report`), console. No hardware access. | `lib/`, `pd/`, `app/` |
+| `src/board/` | Hardware access: reset flags, USBPD PHY and interrupt, SDI terminal link. | `lib/`, `pd/`, `board/`, `ch32fun.h` |
+| `test/` | Host tests, test helpers and the PHY stub (`test/fakes/`). | `lib/`, `pd/`, `app/`, `test/` |
+
+Includes use the layer prefix, for example `#include "pd/pd_msg.h"`.
 
 Build option `PPS_V_FLOOR_MV`: the lowest PPS voltage in mV. The default
 is 0, which means the APDO minimum. With SB1 open, use 4000:
