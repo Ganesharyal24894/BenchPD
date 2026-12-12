@@ -17,8 +17,6 @@
 
 #include "ch32fun.h"
 
-#include "app/console.h"
-#include "lib/out.h"
 #include "board/sdi.h"
 
 void sdi_init( void )
@@ -28,7 +26,7 @@ void sdi_init( void )
 	*DMDATA0 = 0x80;
 }
 
-void sdi_poll( void )
+void sdi_poll( text_rx_fn rx, text_take_fn take )
 {
 	uint32_t v = *DMDATA0;
 	if ( v & 0x80u )
@@ -38,10 +36,10 @@ void sdi_poll( void )
 	int n = (int)( v & 0x3Fu ) - 4;
 	if ( n > 0 && n <= 3 )
 		for ( int i = 0; i < n; i++ )
-			console_rx_byte( (uint8_t)( v >> ( 8 * ( i + 1 ) ) ) );
+			rx( (uint8_t)( v >> ( 8 * ( i + 1 ) ) ) );
 
 	char b[7];
-	int k = out_take( b, 7 );
+	int k = take( b, 7 );
 	if ( k == 0 )
 	{
 		*DMDATA0 = 0x84u; // empty word: the host can send keys

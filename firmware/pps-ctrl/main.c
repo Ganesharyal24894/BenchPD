@@ -28,6 +28,7 @@
 #include "lib/out.h"
 #include "pd/pd_phy.h"
 #include "pd/pd_policy.h"
+#include "board/board.h"
 #include "board/sdi.h"
 
 #ifndef FW_VERSION
@@ -43,10 +44,8 @@ int main( void )
 {
 	SystemInit();
 
-	// Reset flags of this boot (RM section 3.4.8, plan.md F7). Keep them,
-	// then clear them for the next boot (RMVF, as in pd-detect main.c).
-	uint32_t resetFlags = RCC->RSTSCKR;
-	RCC->RSTSCKR |= RCC_RMVF;
+	// Reset flags of this boot (RM section 3.4.8, plan.md F7).
+	uint32_t resetFlags = board_take_reset_flags();
 
 	sdi_init();
 	out_init();
@@ -64,7 +63,7 @@ int main( void )
 	{
 		uint32_t now = phy_now_ms();
 		pe_step( &s_pe, now ); // PD first
-		sdi_poll();
+		sdi_poll( console_rx_byte, out_take );
 		console_poll();
 	}
 }

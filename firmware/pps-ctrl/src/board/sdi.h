@@ -20,11 +20,14 @@
 
 #include <stdint.h>
 
+#include "lib/text_port.h"
+
 // Same start value as ch32fun SetupDebugPrintf().
 void sdi_init( void );
 
-// One non-blocking step: take host input bytes (to console_rx_byte()) and
-// send up to 7 bytes from the output ring.
-void sdi_poll( void );
+// One non-blocking step: give the received key bytes to rx(), then send
+// up to 7 bytes from take(). Return at once if the host has not read the
+// last word or no debugger is there.
+void sdi_poll( text_rx_fn rx, text_take_fn take );
 
 #endif
