@@ -9,7 +9,13 @@
 #    - a sleep instruction (__WFI, __WFE, "wfi")
 #    - extralibs/usbd.c in the build (it turns off the SDI pins)
 #    - a PD_RST_EN or CC_PU_ value that sets the bit (comments are allowed)
-# 2. Symbol check: the ELF must not have the blocking ch32fun print
+# 2. Layer check (src/, plan section 3). It fails on an include of:
+#    - app/ or board/ in src/lib/ or src/pd/, and pd/ in src/lib/
+#    - board/ in src/app/
+#    - app/ in src/board/ (temporary exception: src/board/sdi.c may
+#      include app/console.h)
+#    - ch32fun.h outside src/board/, main.c and src/lib/out.c
+# 3. Symbol check: the ELF must not have the blocking ch32fun print
 #    functions or the debugger wait.
 #
 # Environment: NM is the nm program.
@@ -39,6 +45,34 @@ fi
 hits=$(grep -nH -E '^[^#]*usbd\.c' "$src_dir/Makefile")
 if [ -n "$hits" ]; then
 	echo "check_pps: FAIL: usbd.c is in the build:" >&2
+	echo "$hits" >&2
+	fail=1
+fi
+
+# Layer check: forbidden include folders per layer.
+inc='^[[:space:]]*#[[:space:]]*include[[:space:]]*["<]'
+layer_check()
+{
+	local dir=$src_dir/src/$1
+	[ -d "$dir" ] || return 0
+	local h
+	h=$(grep -rnHE --include='*.c' --include='*.h' "$inc($2)/" "$dir" |
+		grep -vE "^$src_dir/src/board/sdi\.c:[0-9]+:#include \"app/console\.h\"$")
+	if [ -n "$h" ]; then
+		echo "check_pps: FAIL: layer rule: src/$1 must not include $2:" >&2
+		echo "$h" >&2
+		fail=1
+	fi
+}
+layer_check lib 'pd|app|board'
+layer_check pd 'app|board'
+layer_check app 'board'
+layer_check board 'app'
+
+hits=$(grep -nHE "${inc}ch32fun\.h[\">]" "${files[@]}" |
+	grep -vE "^($src_dir/src/board/[^:]*|$src_dir/main\.c|$src_dir/src/lib/out\.c):")
+if [ -n "$hits" ]; then
+	echo "check_pps: FAIL: layer rule: ch32fun.h only in src/board/, main.c, src/lib/out.c:" >&2
 	echo "$hits" >&2
 	fail=1
 fi
