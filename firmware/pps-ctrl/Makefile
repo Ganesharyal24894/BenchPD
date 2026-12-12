@@ -66,13 +66,34 @@ check : strict $(TARGET).bin
 flash : check $(MINICHLINK)/minichlink
 	$(MINICHLINK)/minichlink -w $(TARGET).bin flash -b
 
-# Host tests (no board, no device access).
+# Host tests (no board, no device access). One binary per layer; each
+# links only the sources of its layers, so a hidden dependency gives a
+# link error.
+SRC_LIB := crc32.c out.c
+SRC_PD  := pd_msg.c pd_policy.c
+SRC_APP := cmd.c console.c
+
 HOST_CC ?= cc
-HOST_SRC := test/test_host.c test/stub_phy.c pd_msg.c crc32.c cmd.c out.c console.c pd_policy.c
+HOST_CFLAGS := -std=gnu11 -Wall -Wextra -Werror -O1 -DHOST_TEST \
+	-DFW_VERSION='"host"' -I. -Itest
+HOST_TESTS := lib pd_msg cmd sink
+
+TEST_SRC_lib    := test/test_lib.c test/test.c $(SRC_LIB)
+TEST_SRC_pd_msg := test/test_pd_msg.c test/test.c pd_msg.c
+TEST_SRC_cmd    := test/test_cmd.c test/test.c cmd.c
+TEST_SRC_sink   := test/test_sink.c test/test.c test/sink_fixture.c test/fakes/stub_phy.c \
+	$(SRC_LIB) $(SRC_PD) $(SRC_APP)
+
+# "test" builds all binaries on each run, so a changed header is never
+# missed. A compile error stops at once. A failed test binary does not stop
+# the other binaries; the target fails at the end.
 test :
-	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -O1 -DHOST_TEST -DFW_VERSION='"host"' -I. \
-		-o test/test_host $(HOST_SRC)
-	./test/test_host
+	@fail=0; \
+	$(foreach t,$(HOST_TESTS), \
+		$(HOST_CC) $(HOST_CFLAGS) -o test/test_host_$(t) $(TEST_SRC_$(t)) || exit 1; \
+		echo "test_host_$(t):"; \
+		./test/test_host_$(t) || fail=1; ) \
+	exit $$fail
 
 # Remove only the outputs in this folder. Do not use cv_clean: it also
 # removes the shared generated linker script in ../ch32fun/ch32fun/.
