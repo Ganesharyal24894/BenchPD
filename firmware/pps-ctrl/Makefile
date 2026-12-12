@@ -40,7 +40,7 @@ NEWLIB := $(XPACK)/riscv-none-elf/include
 # Image limit (task brief): 32 KB.
 CODE_LIMIT := 32768
 
-FW_VERSION := 0.1.0
+FW_VERSION := 0.1.1
 BUILD_DATE := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 PPS_V_FLOOR_MV ?= 0
 EXTRA_CFLAGS += -DFW_VERSION='"$(FW_VERSION)"' -DBUILD_DATE='"$(BUILD_DATE)"' \
