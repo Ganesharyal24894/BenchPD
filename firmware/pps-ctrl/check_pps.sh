@@ -3,7 +3,8 @@
 #
 # Usage: check_pps.sh SOURCE_DIR ELF_FILE
 #
-# 1. Source check (*.c, *.h, Makefile in SOURCE_DIR, not test/). It fails on:
+# 1. Source check (*.c, *.h, Makefile in SOURCE_DIR and all its subfolders,
+#    not test/). It fails on:
 #    - a write to AFIO->PCFR1 (SWJ_CFG can turn off the SDI pins)
 #    - a sleep instruction (__WFI, __WFE, "wfi")
 #    - extralibs/usbd.c in the build (it turns off the SDI pins)
@@ -25,7 +26,8 @@ elf=$2
 NM=${NM:-$HOME/toolchains/xpack-riscv-none-elf-gcc-15.2.0-1/bin/riscv-none-elf-nm}
 fail=0
 
-mapfile -t files < <(find "$src_dir" -maxdepth 1 -type f \( -name '*.c' -o -name '*.h' -o -name 'Makefile' \) | sort)
+mapfile -t files < <(find "$src_dir" -path "$src_dir/test" -prune -o -type f \
+	\( -name '*.c' -o -name '*.h' -o -name 'Makefile' \) -print | sort)
 
 hits=$(grep -nHE 'AFIO->PCFR1|__WFI|__WFE|"wfi|\bwfi\b *"|CC_PU_(330|180|80)|\| *PD_RST_EN|PD_RST_EN *\|' "${files[@]}")
 if [ -n "$hits" ]; then

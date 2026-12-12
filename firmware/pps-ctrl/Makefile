@@ -38,16 +38,19 @@ BUILD_DATE := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 PPS_V_FLOOR_MV ?= 0
 EXTRA_CFLAGS += -DFW_VERSION='"$(FW_VERSION)"' -DBUILD_DATE='"$(BUILD_DATE)"' \
 	-DPPS_V_FLOOR_MV=$(PPS_V_FLOOR_MV)u
+# Includes use the layer prefix, for example "pd/pd_msg.h".
+EXTRA_CFLAGS += -Isrc
 
 include $(CH32FUN)/ch32fun.mk
 
 # Build again when a local header or this Makefile changes.
-$(TARGET).elf : $(wildcard *.h) Makefile
+HDRS := $(wildcard *.h src/*/*.h)
+$(TARGET).elf : $(HDRS) Makefile
 
 # The project files get -Wextra -Werror. ch32fun.c does not (it is pinned
 # and gives -Wextra warnings), so this is a separate compile without output.
 LOCAL_C := main.c $(ADDITIONAL_C_FILES)
-strict : $(LOCAL_C) $(wildcard *.h)
+strict : $(LOCAL_C) $(HDRS)
 	$(PREFIX)-gcc -fsyntax-only $(CFLAGS) -Wextra -Werror $(LOCAL_C)
 
 check : strict $(TARGET).bin
@@ -75,6 +78,6 @@ test :
 # removes the shared generated linker script in ../ch32fun/ch32fun/.
 clean :
 	rm -f $(TARGET).elf $(TARGET).bin $(TARGET)_ext.bin $(TARGET).hex $(TARGET).lst $(TARGET).map
-	rm -f test/test_host
+	rm -f test/test_host test/test_host_*
 
 .PHONY : all check strict flash test clean
