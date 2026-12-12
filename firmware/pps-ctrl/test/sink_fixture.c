@@ -1,7 +1,7 @@
 // Host test fixture for the sink policy engine. See sink_fixture.h.
 
-#include "../console.h"
-#include "../out.h"
+#include "app/console.h"
+#include "lib/out.h"
 #include "sink_fixture.h"
 #include "test.h"
 

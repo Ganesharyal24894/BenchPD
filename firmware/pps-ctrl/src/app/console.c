@@ -3,10 +3,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#include "cmd.h"
-#include "console.h"
-#include "out.h"
-#include "pd_phy.h"
+#include "app/cmd.h"
+#include "app/console.h"
+#include "lib/out.h"
+#include "pd/pd_phy.h"
 
 #ifndef FW_VERSION
 #define FW_VERSION "0.0.0"

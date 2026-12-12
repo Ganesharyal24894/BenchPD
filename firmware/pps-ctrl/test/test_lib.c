@@ -3,8 +3,8 @@
 
 #include <string.h>
 
-#include "../crc32.h"
-#include "../out.h"
+#include "lib/crc32.h"
+#include "lib/out.h"
 #include "test.h"
 
 // Output ring buffer for test_out_ring (same size as in sink_fixture.c).

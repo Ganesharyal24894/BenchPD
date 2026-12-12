@@ -26,8 +26,8 @@
 #include "ch32fun.h"
 #include <string.h>
 
-#include "crc32.h"
-#include "pd_phy.h"
+#include "lib/crc32.h"
+#include "pd/pd_phy.h"
 
 #define TICKS_PER_US ( FUNCONF_SYSTEM_CORE_CLOCK / 1000000u )
 #define TICKS_PER_MS ( FUNCONF_SYSTEM_CORE_CLOCK / 1000u )

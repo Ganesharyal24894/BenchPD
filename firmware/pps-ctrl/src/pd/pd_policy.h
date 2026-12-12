@@ -9,7 +9,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "pd_msg.h"
+#include "pd/pd_msg.h"
 
 // Times. Each value is inside the range of PD32 Table 7.9.
 #define T_SINK_WAIT_CAP_MS    620u  // tTypeCSinkWaitCap 310-620 ms

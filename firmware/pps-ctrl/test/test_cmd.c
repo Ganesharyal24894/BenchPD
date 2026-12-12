@@ -1,7 +1,7 @@
 // Host tests for src/app/cmd: the command parser.
 // Build and run: "make test" in firmware/pps-ctrl/.
 
-#include "../cmd.h"
+#include "app/cmd.h"
 #include "test.h"
 
 // ---------------------------------------------------------------- parser

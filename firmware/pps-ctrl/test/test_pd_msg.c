@@ -3,7 +3,7 @@
 // 6.21), APDO choice, range checks and rounding.
 // Build and run: "make test" in firmware/pps-ctrl/.
 
-#include "../pd_msg.h"
+#include "pd/pd_msg.h"
 #include "test.h"
 
 // ---------------------------------------------------------------- headers

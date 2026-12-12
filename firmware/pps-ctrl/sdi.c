@@ -17,8 +17,8 @@
 
 #include "ch32fun.h"
 
-#include "console.h"
-#include "out.h"
+#include "app/console.h"
+#include "lib/out.h"
 #include "sdi.h"
 
 void sdi_init( void )

@@ -16,7 +16,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "pd_msg.h"
+#include "pd/pd_msg.h"
 
 typedef struct
 {

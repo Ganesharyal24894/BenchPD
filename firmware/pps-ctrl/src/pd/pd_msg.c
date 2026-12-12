@@ -1,6 +1,6 @@
 // USB PD message building and decoding. See pd_msg.h.
 
-#include "pd_msg.h"
+#include "pd/pd_msg.h"
 
 uint16_t pd_header( uint8_t type, uint8_t ndo, uint8_t msgId, uint8_t rev )
 {

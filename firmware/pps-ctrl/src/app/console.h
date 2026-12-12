@@ -8,7 +8,7 @@
 
 #include <stdint.h>
 
-#include "pd_policy.h"
+#include "pd/pd_policy.h"
 
 #define CONSOLE_LINE_MAX 63
 

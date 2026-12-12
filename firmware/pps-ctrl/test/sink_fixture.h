@@ -6,7 +6,7 @@
 
 #include <stdint.h>
 
-#include "../pd_policy.h"
+#include "pd/pd_policy.h"
 #include "fakes/stub_phy.h"
 
 extern pe_t s_pe;

@@ -1,6 +1,6 @@
 // CRC-32. See crc32.h.
 
-#include "crc32.h"
+#include "lib/crc32.h"
 
 // Entry i is the CRC register change for the 4-bit value i with the
 // polynomial 0xEDB88320. The host test compares this table with the bit

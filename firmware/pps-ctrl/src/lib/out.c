@@ -3,7 +3,7 @@
 #include <stdarg.h>
 #include <stdbool.h>
 
-#include "out.h"
+#include "lib/out.h"
 
 #ifdef HOST_TEST
 #include <stdio.h>

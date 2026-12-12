@@ -23,10 +23,10 @@
  */
 #include "ch32fun.h"
 
-#include "console.h"
-#include "out.h"
-#include "pd_phy.h"
-#include "pd_policy.h"
+#include "app/console.h"
+#include "lib/out.h"
+#include "pd/pd_phy.h"
+#include "pd/pd_policy.h"
 #include "sdi.h"
 
 #ifndef FW_VERSION

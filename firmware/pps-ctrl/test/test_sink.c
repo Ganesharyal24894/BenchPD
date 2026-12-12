@@ -7,10 +7,10 @@
 
 #include <string.h>
 
-#include "../console.h"
-#include "../out.h"
-#include "../pd_msg.h"
-#include "../pd_policy.h"
+#include "app/console.h"
+#include "lib/out.h"
+#include "pd/pd_msg.h"
+#include "pd/pd_policy.h"
 #include "sink_fixture.h"
 #include "test.h"
 

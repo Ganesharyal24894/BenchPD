@@ -4,9 +4,9 @@
 // and protocol error), Table 7.1 (response to an incoming message),
 // Table 7.2 (response to a VDM), section 7.2 (collision avoidance).
 
-#include "pd_policy.h"
-#include "out.h"
-#include "pd_phy.h"
+#include "pd/pd_policy.h"
+#include "lib/out.h"
+#include "pd/pd_phy.h"
 
 static void enter( pe_t *pe, uint8_t state, uint32_t now )
 {

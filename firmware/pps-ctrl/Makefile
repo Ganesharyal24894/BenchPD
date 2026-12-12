@@ -23,7 +23,8 @@ TARGET_MCU := CH32X035
 CH32FUN := ../ch32fun/ch32fun
 # Do not add extralibs/usbd.c: it turns off the SDI debug pins (usbd.c
 # line 68). The SDI link is the only control channel.
-ADDITIONAL_C_FILES := crc32.c pd_msg.c pd_phy.c pd_policy.c cmd.c out.c console.c sdi.c
+ADDITIONAL_C_FILES := src/lib/crc32.c src/pd/pd_msg.c pd_phy.c src/pd/pd_policy.c src/app/cmd.c \
+	src/lib/out.c src/app/console.c sdi.c
 
 # Compiler (pd-detect decision D13).
 XPACK := $(HOME)/toolchains/xpack-riscv-none-elf-gcc-15.2.0-1
@@ -69,18 +70,18 @@ flash : check $(MINICHLINK)/minichlink
 # Host tests (no board, no device access). One binary per layer; each
 # links only the sources of its layers, so a hidden dependency gives a
 # link error.
-SRC_LIB := crc32.c out.c
-SRC_PD  := pd_msg.c pd_policy.c
-SRC_APP := cmd.c console.c
+SRC_LIB := src/lib/crc32.c src/lib/out.c
+SRC_PD  := src/pd/pd_msg.c src/pd/pd_policy.c
+SRC_APP := src/app/cmd.c src/app/console.c
 
 HOST_CC ?= cc
 HOST_CFLAGS := -std=gnu11 -Wall -Wextra -Werror -O1 -DHOST_TEST \
-	-DFW_VERSION='"host"' -I. -Itest
+	-DFW_VERSION='"host"' -Isrc -Itest
 HOST_TESTS := lib pd_msg cmd sink
 
 TEST_SRC_lib    := test/test_lib.c test/test.c $(SRC_LIB)
-TEST_SRC_pd_msg := test/test_pd_msg.c test/test.c pd_msg.c
-TEST_SRC_cmd    := test/test_cmd.c test/test.c cmd.c
+TEST_SRC_pd_msg := test/test_pd_msg.c test/test.c src/pd/pd_msg.c
+TEST_SRC_cmd    := test/test_cmd.c test/test.c src/app/cmd.c
 TEST_SRC_sink   := test/test_sink.c test/test.c test/sink_fixture.c test/fakes/stub_phy.c \
 	$(SRC_LIB) $(SRC_PD) $(SRC_APP)
 

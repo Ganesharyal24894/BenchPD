@@ -1,6 +1,6 @@
 // Command line parser. See cmd.h.
 
-#include "cmd.h"
+#include "app/cmd.h"
 
 static char lower( char ch )
 {

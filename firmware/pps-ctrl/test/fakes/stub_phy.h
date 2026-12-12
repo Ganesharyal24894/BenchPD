@@ -6,7 +6,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "../../pd_phy.h"
+#include "pd/pd_phy.h"
 
 #define STUB_MAX_TX 64
 
