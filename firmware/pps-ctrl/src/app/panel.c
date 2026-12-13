@@ -30,6 +30,7 @@
 #include "app/ctl.h"
 #include "app/keys.h"
 #include "app/panel.h"
+#include "app/settings.h"
 #include "app/view.h"
 #include "pd/pps_limits.h"
 
@@ -492,8 +493,21 @@ static void edit_save( void )
 			commit();
 		}
 	}
-	else if ( !same_limits( &s_lim, ctl_user_limits() ) )
-		ctl_set_limits( &s_lim );
+	else
+	{
+		// Only the edited value goes onto the limits now in force: a shell
+		// "limit" during the edit stays. Keep min V <= max V.
+		pps_user_t u = *ctl_user_limits();
+		if ( s_focus == 1 )
+			u.minMv = s_lim.minMv < u.maxMv ? s_lim.minMv : u.maxMv;
+		else if ( s_focus == 2 )
+			u.maxMv = s_lim.maxMv > u.minMv ? s_lim.maxMv : u.minMv;
+		else
+			u.maxMa = s_lim.maxMa;
+		// A failed flash write goes again, also with the same values.
+		if ( !same_limits( &u, ctl_user_limits() ) || settings_state() == SET_FAILED )
+			ctl_set_limits( &u );
+	}
 }
 
 // Set V/I (2 rows) and Limits (4 rows), navigation model A (D32).
@@ -517,7 +531,12 @@ static void key_list( const key_ev_t *ev, uint32_t now )
 	if ( ev->kind == KEV_SHORT )
 		s_focus = wrap_step( s_focus, rows, dir );
 	else if ( ev->kind == KEV_LONG && ev->key == KEY_BACK )
+	{
+		// Leaving Limits after a failed flash write: try the save again.
+		if ( s_screen == SCR_LIMITS && settings_state() == SET_FAILED )
+			ctl_set_limits( ctl_user_limits() );
 		s_screen = SCR_HOME;
+	}
 	else if ( ev->kind == KEV_LONG )
 	{
 		if ( s_screen == SCR_LIMITS && s_focus == 0 )

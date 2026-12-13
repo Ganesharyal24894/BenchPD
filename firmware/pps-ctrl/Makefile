@@ -132,7 +132,7 @@ TEST_SRC_sink       := test/test_sink.c test/test.c test/sink_fixture.c test/fak
 	$(SRC_LIB) $(SRC_PD) $(SRC_APP)
 TEST_SRC_keys       := test/test_keys.c test/test.c src/app/keys.c
 TEST_SRC_panel      := test/test_panel.c test/test.c test/sink_fixture.c test/fakes/stub_phy.c \
-	$(SRC_LIB) $(SRC_PD) $(SRC_APP)
+	test/fakes/fake_flash.c $(SRC_LIB) $(SRC_PD) $(SRC_APP)
 TEST_SRC_settings   := test/test_settings.c test/test.c test/sink_fixture.c test/fakes/stub_phy.c \
 	test/fakes/fake_flash.c $(SRC_LIB) $(SRC_PD) $(SRC_APP)
 # Extra compiler options per binary. The panel test adds a menu item and

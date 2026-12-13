@@ -17,6 +17,8 @@
 #include "app/ctl.h"
 #include "app/panel.h"
 #include "app/view.h"
+#include "app/settings.h"
+#include "fakes/fake_flash.h"
 #include "app/keys.h"
 #include "lib/gfx.h"
 #include "lib/out.h"
@@ -55,11 +57,13 @@ void panel_test_open( uint32_t now )
 
 // ---------------------------------------------------------------- loop
 
-// One main loop pass as in main.c: PD, then the panel.
+// One main loop pass as in main.c: PD, then the panel, then the flash
+// step (no flash port unless a test gives one).
 static void pass( void )
 {
 	step();
 	panel_step( stub_now );
+	settings_step( stub_now );
 }
 
 // Passes for ms, one per ms. The stub source answers a PPS keep-alive
@@ -103,6 +107,7 @@ static void start_caps( const uint32_t *pdo, uint8_t n )
 	pe_init( &s_pe );
 	ctl_init( &s_pe, 0 );
 	console_init();
+	settings_init( 0 );
 	step();
 	give_caps( pdo, n, BENCH_CAPS_HDR );
 	step();
@@ -1537,6 +1542,85 @@ static void test_scan_rescan( void )
 	(void)take_text();
 }
 
+// Review findings 1, 5 and 6 on the panel: a rescan answer never raises
+// the set point; a failed flash save goes again; a Limits save keeps a
+// shell change made during the edit.
+static void test_review_panel( void )
+{
+	// 1. Rescan with caps that offer PPS only from 9 V: from PPS 7 V the
+	// board goes to fixed 5 V, not up to 9 V.
+	static const uint32_t high[2] = { 0x0801912cu, 0xc0dc5a3cu };
+	g_own_9v();
+	shell_set( "set 7 1.5" );
+	s_srcPdo = high;
+	s_srcN = 2;
+	s_srcMute = s_srcNotSup = false;
+	int n = stub_ntx;
+	key( KEY_FWD, KEV_LONG ); // Scan charger
+	src_run( 200 );
+	bool up = false;
+	for ( int i = n; i < stub_ntx; i++ )
+		if ( !stub_tx[i].hardReset && PD_HDR_TYPE( stub_tx[i].header ) == PD_DATA_REQUEST &&
+			stub_tx[i].nobj == 1 && RDO_POS( stub_tx[i].obj[0] ) > 1 && RDO_PPS_MV( stub_tx[i].obj[0] ) > 7000 )
+			up = true;
+	CHECK( !up && s_pe.active.kind == CT_FIXED );
+	key( KEY_BACK, KEV_LONG );
+	s_srcPdo = BENCH_PDO;
+	s_srcN = 5;
+	(void)take_text();
+
+	// 5. A failed flash save of a Limits edit goes again when the user
+	// leaves the screen.
+	start_5v();
+	fake_flash_reset();
+	settings_init( &fake_flash_port );
+	pps_user_t u;
+	settings_load( &u );
+	open_limits();
+	keys( KEY_FWD, KEV_SHORT, 2 ); // max V
+	key( KEY_FWD, KEV_LONG );
+	key( KEY_BACK, KEV_SHORT ); // 20.90 V
+	fake_flip = 3; // the program changes one byte: read-back differs
+	save();
+	run( 300 );
+	CHECK( settings_state() == SET_FAILED && s_pe.user.maxMv == 20900 );
+	key( KEY_BACK, KEV_LONG ); // home: the save goes again
+	CHECK( settings_state() == SET_PENDING );
+	run( 300 );
+	CHECK( settings_state() == SET_SAVED );
+	settings_init( &fake_flash_port );
+	CHECK( settings_load( &u ) == SET_LOAD_OK && u.maxMv == 20900 );
+	// The same with an edit back to the same value: the save goes again.
+	open_limits();
+	keys( KEY_FWD, KEV_SHORT, 2 );
+	key( KEY_FWD, KEV_LONG );
+	key( KEY_BACK, KEV_SHORT );
+	fake_flip = 3;
+	save();
+	run( 300 );
+	CHECK( settings_state() == SET_FAILED );
+	key( KEY_FWD, KEV_LONG );
+	key( KEY_FWD, KEV_SHORT );
+	key( KEY_BACK, KEV_SHORT ); // the same value as now
+	save();
+	run( 300 );
+	CHECK( settings_state() == SET_SAVED );
+	key( KEY_BACK, KEV_LONG );
+
+	// 6. A shell "limit" during a Limits edit stays; only the edited value
+	// is applied at the save.
+	open_limits();
+	keys( KEY_FWD, KEV_SHORT, 2 ); // max V
+	key( KEY_FWD, KEV_LONG );
+	console_exec( "limit 4 20.8 3" ); // max I 3.00 A from the shell
+	keys( KEY_BACK, KEV_SHORT, 10 ); // the edit copy: 19.80 V
+	save();
+	CHECK( s_pe.user.maxMv == 19800 && s_pe.user.maxMa == 3000 && s_pe.user.minMv == 4000 );
+	key( KEY_BACK, KEV_LONG );
+	settings_init( 0 );
+	(void)take_text();
+}
+
 // Scan status texts, BUSY retry, NO_CAPS retry.
 static void test_scan_status( void )
 {
@@ -1697,6 +1781,7 @@ int main( void )
 	test_scan_list();
 	test_scan_status();
 	test_scan_rescan();
+	test_review_panel();
 	test_keys_model_a();
 	return test_summary();
 }
