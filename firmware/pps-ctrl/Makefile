@@ -5,6 +5,16 @@
 # make flash       Same checks, then write main.bin through the WCH-LinkE
 #                  (minichlink -w main.bin flash -b, as FLASH_COMMAND in
 #                  ch32fun.mk). The chip restarts after the write.
+# make flash-usb   Same checks, then write main.bin through the USB ISP
+#                  bootloader (wchisp). Charger off, hold BOOT (K1), connect
+#                  the laptop cable, run this within about 9 s (the
+#                  bootloader leaves USB after 9.66 s).
+#
+# Service mode: the firmware reads PA0 (back/down) at each reset. PA0 held:
+# SDI stays on for that boot (WCH-LinkE, SDI terminal). Else SDI goes off
+# and the debug header is the UART. These restart the chip, so hold PA0 for
+# them when SDI must stay on: make flash (-b), make terminal (-T), and a
+# Hard Reset that takes VBUS away. make attach (-kT) does not restart it.
 # make terminal    Open the SDI terminal (minichlink -T, ch32fun.mk). This
 #                  restarts the chip (see README.md).
 # make attach      Open the SDI terminal with no chip restart (minichlink
@@ -36,7 +46,7 @@ ADDITIONAL_C_FILES := src/lib/crc32.c src/pd/pd_msg.c src/board/pd_phy.c src/pd/
 	src/app/ctl.c src/app/report.c src/board/board.c \
 	src/lib/gfx.c src/lib/font5x7.c src/app/keys.c src/app/view.c src/app/panel.c \
 	src/board/i2c_bb.c src/board/display.c src/board/buttons.c src/board/flash.c \
-	src/app/settings.c
+	src/app/settings.c src/board/uart.c
 
 # Compiler (pd-detect decision D13).
 XPACK := $(HOME)/toolchains/xpack-riscv-none-elf-gcc-15.2.0-1
@@ -86,6 +96,13 @@ check : strict $(TARGET).bin
 flash : check $(MINICHLINK)/minichlink
 	$(MINICHLINK)/minichlink -w $(TARGET).bin flash -b
 
+# USB ISP flash (control panel D21, as pd-detect flash-boot). The
+# bootloader stays on USB for a short time only, so run make first to find
+# build errors.
+WCHISP := $(HOME)/toolchains/wchisp-nightly-20261115/bin/wchisp
+flash-usb : check
+	$(WCHISP) flash $(TARGET).bin
+
 # SDI terminal with no chip restart. -k skips the programmer
 # initialization (minichlink.c); no check, no firmware build.
 attach : $(MINICHLINK)/minichlink
@@ -99,7 +116,7 @@ SRC_PD  := src/pd/pd_msg.c src/pd/pps_limits.c src/pd/pd_policy.c
 SRC_APP := src/app/cmd.c src/app/ctl.c src/app/report.c src/app/console.c src/app/keys.c \
 	src/app/view.c src/app/panel.c src/app/settings.c
 SRC_BOARD := src/board/board.c src/board/pd_phy.c src/board/sdi.c src/board/i2c_bb.c \
-	src/board/display.c src/board/buttons.c src/board/flash.c
+	src/board/display.c src/board/buttons.c src/board/flash.c src/board/uart.c
 
 HOST_CC ?= cc
 HOST_CFLAGS := -std=gnu11 -Wall -Wextra -Werror -O1 -DHOST_TEST \
@@ -151,4 +168,4 @@ clean :
 	rm -f $(TARGET).elf $(TARGET).bin $(TARGET)_ext.bin $(TARGET).hex $(TARGET).lst $(TARGET).map
 	rm -f test/test_host test/test_host_*
 
-.PHONY : all check strict flash attach test clean
+.PHONY : all check strict flash flash-usb attach test clean

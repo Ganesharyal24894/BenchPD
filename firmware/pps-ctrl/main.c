@@ -41,6 +41,7 @@
 #include "board/flash.h"
 #include "board/i2c_bb.h"
 #include "board/sdi.h"
+#include "board/uart.h"
 
 #ifndef FW_VERSION
 #define FW_VERSION "0.0.0"
@@ -55,10 +56,23 @@ int main( void )
 {
 	SystemInit();
 
+	// Service mode (PA0 held at reset, control panel D10): SDI stays on and
+	// the SDI terminal runs. Else the debug header is the UART (step 1a test
+	// form: a banner and an echo; no shell yet). Read PA0 first, before
+	// anything can turn the SDI pins off.
+	bool service = board_service_mode();
+
 	// Reset flags of this boot (RM section 3.4.8, plan.md F7).
 	uint32_t resetFlags = board_take_reset_flags();
 
-	sdi_init();
+	if ( service )
+		sdi_init();
+	else
+	{
+		board_debug_pins_to_uart(); // SDI off from here (until a reset with PA0 held)
+		uart_init();
+		uart_test_banner( "pps-ctrl " FW_VERSION " UART\r\n" );
+	}
 	out_init();
 	// The display init holds the CPU for some ms: do it before the PD
 	// PHY starts, so no PD message waits for it.
@@ -95,8 +109,13 @@ int main( void )
 	{
 		uint32_t now = phy_now_ms();
 		pe_step( &s_pe, now ); // PD first
-		sdi_poll( console_rx_byte, out_take );
-		console_poll();
+		if ( service )
+		{
+			sdi_poll( console_rx_byte, out_take );
+			console_poll();
+		}
+		else
+			uart_test_echo();
 		key_ev_t ev;
 		if ( keys_step( buttons_raw(), now, &ev ) )
 			panel_key( &ev, now );

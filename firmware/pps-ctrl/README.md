@@ -119,6 +119,30 @@ tag. The limits are saved in the last 2 flash pages (0x0800F600 and
 
 A set point from the terminal (`set`, `5v`) also shows on the display.
 
+## Service mode and the UART
+
+The debug header P3 has two uses. The firmware chooses one at each reset:
+
+- Normal mode (PA0 not held): the firmware turns SDI off and uses the
+  header as a UART (USART3, 115200 8N1): TX = PC18 (P3-4), RX = PC19
+  (P3-3), GND = P3-2. Connect a 3.3 V USB-TTL adapter: adapter TX to P3-3,
+  adapter RX to P3-4, GND to P3-2, no 3V3 wire. (Step 1a test form: the
+  board sends `pps-ctrl <version> UART` once and echoes each byte.)
+- Service mode: hold the back/down button (PA0) while the board starts.
+  SDI stays on for that boot: WCH-LinkE flashing, debugging and the SDI
+  terminal as before.
+
+These restart the chip, so hold PA0 for them when SDI must stay on:
+`make flash` (`-b`), `make terminal` (`-T`), and a Hard Reset that takes
+VBUS away. `make attach` (`-kT`) does not restart the chip.
+
+Never connect the WCH-LinkE SDI wires and the UART adapter wires at the
+same time: in normal mode PC18 is a push-pull UART output.
+
+Recovery with no SDI: `make flash-usb` (USB ISP bootloader, wchisp).
+Disconnect the charger, hold BOOT (K1), connect the laptop USB cable, and
+run `make flash-usb` within about 9 s.
+
 ## Flash
 
 1. Connect the board to the charger.

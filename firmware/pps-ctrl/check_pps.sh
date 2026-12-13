@@ -5,7 +5,8 @@
 #
 # 1. Source check (*.c, *.h, Makefile in SOURCE_DIR and all its subfolders,
 #    not test/). It fails on:
-#    - a write to AFIO->PCFR1 (SWJ_CFG can turn off the SDI pins)
+#    - AFIO->PCFR1 outside src/board/board.c (SWJ_CFG can turn off the SDI
+#      pins; control panel D11: one place, board_debug_pins_to_uart())
 #    - a sleep instruction (__WFI, __WFE, "wfi")
 #    - extralibs/usbd.c in the build (it turns off the SDI pins)
 #    - a PD_RST_EN or CC_PU_ value that sets the bit (comments are allowed)
@@ -41,9 +42,17 @@ fail=0
 mapfile -t files < <(find "$src_dir" -path "$src_dir/test" -prune -o -type f \
 	\( -name '*.c' -o -name '*.h' -o -name 'Makefile' \) -print | sort)
 
-hits=$(grep -nHE 'AFIO->PCFR1|__WFI|__WFE|"wfi|\bwfi\b *"|CC_PU_(330|180|80)|\| *PD_RST_EN|PD_RST_EN *\|' "${files[@]}")
+hits=$(grep -nHE '__WFI|__WFE|"wfi|\bwfi\b *"|CC_PU_(330|180|80)|\| *PD_RST_EN|PD_RST_EN *\|' "${files[@]}")
 if [ -n "$hits" ]; then
 	echo "check_pps: FAIL: forbidden register use:" >&2
+	echo "$hits" >&2
+	fail=1
+fi
+
+# SDI lock-out risk in one place: AFIO->PCFR1 only in src/board/board.c.
+hits=$(grep -nHE 'AFIO->PCFR1' "${files[@]}" | grep -vE "^$src_dir/src/board/board\.c:")
+if [ -n "$hits" ]; then
+	echo "check_pps: FAIL: AFIO->PCFR1 only in src/board/board.c (it can turn off the SDI pins):" >&2
 	echo "$hits" >&2
 	fail=1
 fi
