@@ -16,6 +16,8 @@
 #    - ch32fun.h outside src/board/, main.c and src/lib/out.c
 #    - a path that starts with src/ or ../ (in all checked files): it
 #      gets past the layer prefix rules
+#    - font_8x8.h (in all checked files): licence guard, the ch32fun 8x8
+#      font data is GPL-2.0 (control panel D26)
 # 3. Symbol check: the ELF must not have the blocking ch32fun print
 #    functions or the debugger wait.
 #
@@ -72,6 +74,13 @@ layer_check board 'app'
 hits=$(grep -nHE "${inc}(src/|\.\./)" "${files[@]}")
 if [ -n "$hits" ]; then
 	echo "check_pps: FAIL: layer rule: include paths start with the layer (pd/...), not src/ or ../:" >&2
+	echo "$hits" >&2
+	fail=1
+fi
+
+hits=$(grep -nHE "${inc}([^\">]*/)?font_8x8\.h[\">]" "${files[@]}")
+if [ -n "$hits" ]; then
+	echo "check_pps: FAIL: licence rule: font_8x8.h is GPL-2.0; use lib/font5x7.h:" >&2
 	echo "$hits" >&2
 	fail=1
 fi
