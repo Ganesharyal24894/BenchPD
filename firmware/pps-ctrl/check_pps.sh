@@ -14,6 +14,8 @@
 #    - board/ in src/app/
 #    - app/ in src/board/
 #    - ch32fun.h outside src/board/, main.c and src/lib/out.c
+#    - a path that starts with src/ or ../ (in all checked files): it
+#      gets past the layer prefix rules
 # 3. Symbol check: the ELF must not have the blocking ch32fun print
 #    functions or the debugger wait.
 #
@@ -66,6 +68,13 @@ layer_check lib 'pd|app|board'
 layer_check pd 'app|board'
 layer_check app 'board'
 layer_check board 'app'
+
+hits=$(grep -nHE "${inc}(src/|\.\./)" "${files[@]}")
+if [ -n "$hits" ]; then
+	echo "check_pps: FAIL: layer rule: include paths start with the layer (pd/...), not src/ or ../:" >&2
+	echo "$hits" >&2
+	fail=1
+fi
 
 hits=$(grep -nHE "${inc}ch32fun\.h[\">]" "${files[@]}" |
 	grep -vE "^($src_dir/src/board/[^:]*|$src_dir/main\.c|$src_dir/src/lib/out\.c):")
