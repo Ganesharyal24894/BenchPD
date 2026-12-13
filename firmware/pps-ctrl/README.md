@@ -2,7 +2,7 @@
 
 USB PD PPS sink firmware for the WeAct CH32X035F8U6 board. The board asks
 the charger for a PPS voltage and current limit. You control it from the
-WCH-LinkE debug terminal.
+WCH-LinkE debug terminal or from the control panel (display and 2 buttons).
 
 Contract: `notes/pps-control/requirements.md`. Design notes:
 `notes/pps-control/impl-notes.md`.
@@ -14,6 +14,8 @@ Contract: `notes/pps-control/requirements.md`. Design notes:
 - A `set` command requests a PPS APDO with your voltage and current limit.
 - In PPS mode, the board sends the same Request each 5 s (keep-alive).
 - After a Hard Reset or a restart, the output goes back to 5 V.
+- The control panel shows the set point, the contract and the charger
+  range, and sets V and I with the buttons (see "Control panel").
 
 ## Build
 
@@ -45,10 +47,10 @@ make test     # host tests, no board
 |---|---|---|
 | `main.c` | Start-up and main loop; connects the modules. | all layers, `ch32fun.h` |
 | `funconfig.h` | ch32fun options. It must stay in this folder. | - |
-| `src/lib/` | Small helpers: CRC-32, text output ring, text port types. | C headers only (`out.c` also `ch32fun.h`) |
+| `src/lib/` | Small helpers: CRC-32, text output ring, text port types, framebuffer (`gfx`) and 5x7 font. | C headers only (`out.c` also `ch32fun.h`) |
 | `src/pd/` | USB PD logic: messages, set-point limits, PHY port (`pd_phy.h`), sink policy engine. No hardware access. | `lib/`, `pd/` |
-| `src/app/` | User control: command parser, control API (`ctl`), caps and status text (`report`), console. No hardware access. | `lib/`, `pd/`, `app/` |
-| `src/board/` | Hardware access: reset flags, USBPD PHY and interrupt, SDI terminal link. | `lib/`, `pd/`, `board/`, `ch32fun.h` |
+| `src/app/` | User control: command parser, control API (`ctl`), caps and status text (`report`), console, key events (`keys`), panel screens (`panel`, `view`). No hardware access. | `lib/`, `pd/`, `app/` |
+| `src/board/` | Hardware access: reset flags, USBPD PHY and interrupt, SDI terminal link, bit-bang I2C, SSD1306 display, buttons. | `lib/`, `pd/`, `board/`, `ch32fun.h` |
 | `test/` | Host tests, test helpers and the PHY stub (`test/fakes/`). | `lib/`, `pd/`, `app/`, `test/` |
 
 Includes use the layer prefix, for example `#include "pd/pd_msg.h"`.
@@ -70,6 +72,37 @@ make PPS_V_FLOOR_MV=4000
 
 Do not connect the WCH-LinkE 3V3 or 5V pins. The board gets its power from
 the USB-C charger only.
+
+## Control panel
+
+Parts: an SSD1306 128x64 OLED module on I2C (address 0x3C or 0x3D) and 2
+push buttons to GND.
+
+| Part | Board pin |
+|---|---|
+| OLED SDA | PB1 (P2-10) |
+| OLED SCL | PB3 (P2-9) |
+| OLED VCC | 3V3 |
+| OLED GND | GND |
+| Button fwd/top | PA5 to GND |
+| Button back/down | PA0 to GND |
+
+The OLED module must have its own pull-ups on SDA and SCL (to 3.3 V). The
+firmware never drives these lines high. The buttons use the internal
+pull-ups. With no display, the firmware works as before and looks for the
+display again each 2 s.
+
+Keys:
+- Home: short fwd or short back = next or previous menu item. Long fwd
+  (0.7 s) = open the item.
+- Set V/I: short press = 100 mV or 50 mA up (fwd) or down (back); hold =
+  repeat, faster after 2 s. Both keys briefly = switch between V and I.
+  Both keys held 1 s = home. The new set point goes to the charger 1 s
+  after the last change.
+- Scan charger: asks the charger for its PDOs and shows them. Short fwd or
+  short back = next or previous row. Long back = home.
+
+A set point from the terminal (`set`, `5v`) also shows on the display.
 
 ## Flash
 

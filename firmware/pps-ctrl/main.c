@@ -13,6 +13,8 @@
  * 2. Commands from the SDI terminal (minichlink -T): set, 5v, status, caps,
  *    help.
  * 3. In PPS mode, send the same PPS Request each 5 s (keep-alive).
+ * 4. Control panel: SSD1306 display (I2C, PB1/PB3) and two buttons
+ *    (PA5, PA0); see notes/control-panel/plan.md.
  *
  * Main loop rules:
  * - No step waits for the debugger. sdi_poll() returns at once when no
@@ -20,15 +22,22 @@
  * - Text is printed into a RAM ring only, never in the PD interrupt and
  *   never before a time-critical send.
  * - No sleep or WFI: the debug module must stay available.
+ * - Order in a pass (control panel D23): PD first, the terminal, keys and
+ *   panel, then at most one display chunk last (the longest step).
  */
 #include "ch32fun.h"
 
 #include "app/console.h"
 #include "app/ctl.h"
+#include "app/keys.h"
+#include "app/panel.h"
 #include "lib/out.h"
 #include "pd/pd_phy.h"
 #include "pd/pd_policy.h"
 #include "board/board.h"
+#include "board/buttons.h"
+#include "board/display.h"
+#include "board/i2c_bb.h"
 #include "board/sdi.h"
 
 #ifndef FW_VERSION
@@ -49,14 +58,26 @@ int main( void )
 
 	sdi_init();
 	out_init();
+	// The display init holds the CPU for some ms: do it before the PD
+	// PHY starts, so no PD message waits for it.
+	i2c_init();
+	display_init( 0 );
+	buttons_init();
 	phy_init();
 	pe_init( &s_pe );
 	ctl_init( &s_pe, resetFlags );
 	console_init();
+	uint32_t t0 = phy_now_ms();
+	keys_init( buttons_raw(), t0 ); // keys held at reset: no event
+	panel_init( t0 );
 
 	out_printf( "pps-ctrl %s build %s\r\n", FW_VERSION, BUILD_DATE );
 	if ( PPS_V_FLOOR_MV > 0u )
 		out_printf( "PPS voltage floor %u mV\r\n", (unsigned)PPS_V_FLOOR_MV );
+	if ( display_addr() )
+		out_printf( "Display at I2C 0x%02x\r\n", (unsigned)display_addr() );
+	else
+		out_puts( "No display found at I2C 0x3c or 0x3d\r\n" );
 	out_puts( "Type help for the commands.\r\n" );
 
 	while ( 1 )
@@ -65,5 +86,10 @@ int main( void )
 		pe_step( &s_pe, now ); // PD first
 		sdi_poll( console_rx_byte, out_take );
 		console_poll();
+		key_ev_t ev;
+		if ( keys_step( buttons_raw(), now, &ev ) )
+			panel_key( &ev, now );
+		panel_step( now );
+		display_poll( panel_gfx(), now ); // one chunk at most, last
 	}
 }

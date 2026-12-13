@@ -33,7 +33,9 @@ CH32FUN := ../ch32fun/ch32fun
 # line 68). The SDI link is the only control channel.
 ADDITIONAL_C_FILES := src/lib/crc32.c src/pd/pd_msg.c src/board/pd_phy.c src/pd/pd_policy.c \
 	src/app/cmd.c src/lib/out.c src/app/console.c src/board/sdi.c src/pd/pps_limits.c \
-	src/app/ctl.c src/app/report.c src/board/board.c
+	src/app/ctl.c src/app/report.c src/board/board.c \
+	src/lib/gfx.c src/lib/font5x7.c src/app/keys.c src/app/view.c src/app/panel.c \
+	src/board/i2c_bb.c src/board/display.c src/board/buttons.c
 
 # Compiler (pd-detect decision D13).
 XPACK := $(HOME)/toolchains/xpack-riscv-none-elf-gcc-15.2.0-1
@@ -60,12 +62,8 @@ $(TARGET).elf : $(HDRS) Makefile
 # The project files get -Wextra -Werror. ch32fun.c does not (it is pinned
 # and gives -Wextra warnings), so this is a separate compile without output.
 LOCAL_C := main.c $(ADDITIONAL_C_FILES)
-# The control panel sources are not in the image before step 5 of the
-# control panel plan; the strict check compiles them with the firmware
-# compiler and flags (control panel D31).
-UI_C := src/lib/gfx.c src/lib/font5x7.c src/app/keys.c src/app/view.c src/app/panel.c
-strict : $(LOCAL_C) $(UI_C) $(HDRS)
-	$(PREFIX)-gcc -fsyntax-only $(CFLAGS) -Wextra -Werror $(LOCAL_C) $(UI_C)
+strict : $(LOCAL_C) $(HDRS)
+	$(PREFIX)-gcc -fsyntax-only $(CFLAGS) -Wextra -Werror $(LOCAL_C)
 
 check : strict $(TARGET).bin
 	NM=$(PREFIX)-nm ./check_pps.sh . $(TARGET).elf
@@ -92,7 +90,8 @@ SRC_LIB := src/lib/crc32.c src/lib/out.c src/lib/gfx.c src/lib/font5x7.c
 SRC_PD  := src/pd/pd_msg.c src/pd/pps_limits.c src/pd/pd_policy.c
 SRC_APP := src/app/cmd.c src/app/ctl.c src/app/report.c src/app/console.c src/app/keys.c \
 	src/app/view.c src/app/panel.c
-SRC_BOARD := src/board/board.c src/board/pd_phy.c src/board/sdi.c
+SRC_BOARD := src/board/board.c src/board/pd_phy.c src/board/sdi.c src/board/i2c_bb.c \
+	src/board/display.c src/board/buttons.c
 
 HOST_CC ?= cc
 HOST_CFLAGS := -std=gnu11 -Wall -Wextra -Werror -O1 -DHOST_TEST \
