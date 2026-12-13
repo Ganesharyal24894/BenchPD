@@ -1,0 +1,133 @@
+// Text of the control panel lines. See view.h.
+
+#include "app/view.h"
+#include "pd/pd_msg.h"
+
+// Line builder: never writes past VIEW_MAX characters.
+typedef struct
+{
+	char *out;
+	unsigned n;
+} line_t;
+
+static void put_c( line_t *l, char c )
+{
+	if ( l->n < VIEW_MAX )
+		l->out[l->n++] = c;
+	l->out[l->n] = 0;
+}
+
+static void put_s( line_t *l, const char *s )
+{
+	while ( *s )
+		put_c( l, *s++ );
+}
+
+static void put_u( line_t *l, unsigned v )
+{
+	char d[10];
+	unsigned n = 0;
+	do
+	{
+		d[n++] = (char)( '0' + v % 10u );
+		v /= 10u;
+	} while ( v );
+	while ( n )
+		put_c( l, d[--n] );
+}
+
+// milli / 1000 with "places" decimals (1 or 2), cut off, then unit.
+static void put_milli( line_t *l, unsigned milli, unsigned places, const char *unit )
+{
+	put_u( l, milli / 1000u );
+	put_c( l, '.' );
+	unsigned frac = milli % 1000u;
+	if ( places == 1u )
+		put_c( l, (char)( '0' + frac / 100u ) );
+	else
+	{
+		put_c( l, (char)( '0' + frac / 100u ) );
+		put_c( l, (char)( '0' + frac / 10u % 10u ) );
+	}
+	put_s( l, unit );
+}
+
+static line_t begin( char *out )
+{
+	line_t l = { out, 0 };
+	out[0] = 0;
+	return l;
+}
+
+void view_contract( const pe_t *pe, int lastUserResult, char out[VIEW_MAX + 1] )
+{
+	line_t l = begin( out );
+	if ( lastUserResult == PE_REQ_REFUSED || lastUserResult == PE_REQ_REV20 )
+		put_s( &l, "REFUSED" );
+	else if ( pe->active.kind == CT_PPS )
+	{
+		put_s( &l, "PPS " );
+		put_milli( &l, pe->active.mv, 2, "V" );
+		if ( !pe->targetPending )
+			put_s( &l, " OK" );
+	}
+	else if ( pe->active.kind == CT_FIXED )
+		put_s( &l, "5V fixed" ); // the only fixed PDO that this firmware requests
+	else
+		put_s( &l, "waiting" );
+}
+
+void view_volts( uint16_t mv, char out[VIEW_MAX + 1] )
+{
+	line_t l = begin( out );
+	put_milli( &l, mv, 2, "V" );
+}
+
+void view_amps( uint16_t ma, char out[VIEW_MAX + 1] )
+{
+	line_t l = begin( out );
+	put_milli( &l, ma, 2, "A" );
+}
+
+void view_range( const pps_range_t *r, char out[VIEW_MAX + 1] )
+{
+	line_t l = begin( out );
+	if ( !r->any )
+	{
+		put_s( &l, "no PPS" );
+		return;
+	}
+	put_milli( &l, ( r->minMv + 99u ) / 100u * 100u, 1, "-" );
+	put_milli( &l, r->maxMv, 1, "V " );
+	put_milli( &l, r->maxMa, 2, "A" );
+}
+
+void view_pdo( uint32_t pdo, char out[VIEW_MAX + 1] )
+{
+	line_t l = begin( out );
+	pd_pdo_info_t info;
+	pd_pdo_decode( pdo, &info );
+	switch ( info.kind )
+	{
+	case PDO_KIND_FIXED:
+		put_s( &l, "F " );
+		put_milli( &l, info.maxMv, 2, "V " );
+		put_milli( &l, info.maxMa, 2, "A" );
+		break;
+	case PDO_KIND_PPS:
+	case PDO_KIND_VARIABLE:
+		put_c( &l, info.kind == PDO_KIND_PPS ? 'P' : 'V' );
+		put_milli( &l, info.minMv, 1, "-" );
+		put_milli( &l, info.maxMv, 1, "V " );
+		put_milli( &l, info.maxMa, 2, "A" );
+		break;
+	case PDO_KIND_BATTERY:
+		put_c( &l, 'B' );
+		put_milli( &l, info.minMv, 1, "-" );
+		put_milli( &l, info.maxMv, 1, "V" );
+		break;
+	default:
+		put_s( &l, "APDO" );
+		break;
+	}
+}
