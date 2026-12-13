@@ -10,7 +10,8 @@
 # make attach      Open the SDI terminal with no chip restart (minichlink
 #                  -kT). It builds nothing except minichlink, if missing.
 # make test        Build and run the host tests in test/ (no board), one
-#                  binary per layer (test/test_host_*).
+#                  binary per layer (test/test_host_*). The binaries with
+#                  floor branches run again with PPS_V_FLOOR_MV=4000.
 # make clean       Remove the build outputs in this folder.
 #
 # Sources: main.c and funconfig.h in this folder; the layers in src/lib,
@@ -94,7 +95,8 @@ HOST_CC ?= cc
 # firmware build has this path from ch32fun.mk.
 HOST_CFLAGS := -std=gnu11 -Wall -Wextra -Werror -O1 -DHOST_TEST \
 	-DFW_VERSION='"host"' -Isrc -Itest -I../ch32fun/extralibs
-HOST_TESTS := lib pd_msg pps_limits cmd sink keys panel
+HOST_TESTS := lib pd_msg pps_limits cmd sink keys panel \
+	pps_limits_floor4000 sink_floor4000 panel_floor4000
 
 TEST_SRC_lib        := test/test_lib.c test/test.c $(SRC_LIB)
 TEST_SRC_pd_msg     := test/test_pd_msg.c test/test.c src/pd/pd_msg.c
@@ -107,6 +109,16 @@ TEST_SRC_panel      := test/test_panel.c test/test.c test/sink_fixture.c test/fa
 	$(SRC_LIB) $(SRC_PD) $(SRC_APP)
 # Extra compiler options per binary. The panel test adds a menu item.
 TEST_CFLAGS_panel   := -DPANEL_TEST_ITEM
+
+# The binaries with floor branches in their tests run again with the
+# voltage floor 4000 mV (make PPS_V_FLOOR_MV=4000).
+FLOOR_4000 := -DPPS_V_FLOOR_MV=4000u
+TEST_SRC_pps_limits_floor4000 := $(TEST_SRC_pps_limits)
+TEST_SRC_sink_floor4000       := $(TEST_SRC_sink)
+TEST_SRC_panel_floor4000      := $(TEST_SRC_panel)
+TEST_CFLAGS_pps_limits_floor4000 := $(FLOOR_4000)
+TEST_CFLAGS_sink_floor4000       := $(FLOOR_4000)
+TEST_CFLAGS_panel_floor4000      := $(TEST_CFLAGS_panel) $(FLOOR_4000)
 
 # "test" builds all binaries on each run, so a changed header is never
 # missed. A compile error stops at once. A failed test binary does not stop
