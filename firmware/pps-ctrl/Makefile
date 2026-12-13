@@ -7,6 +7,8 @@
 #                  ch32fun.mk). The chip restarts after the write.
 # make terminal    Open the SDI terminal (minichlink -T, ch32fun.mk). This
 #                  restarts the chip (see README.md).
+# make attach      Open the SDI terminal with no chip restart (minichlink
+#                  -kT). It builds nothing except minichlink, if missing.
 # make test        Build and run the host tests in test/ (no board), one
 #                  binary per layer (test/test_host_*).
 # make clean       Remove the build outputs in this folder.
@@ -73,6 +75,11 @@ check : strict $(TARGET).bin
 flash : check $(MINICHLINK)/minichlink
 	$(MINICHLINK)/minichlink -w $(TARGET).bin flash -b
 
+# SDI terminal with no chip restart. -k skips the programmer
+# initialization (minichlink.c); no check, no firmware build.
+attach : $(MINICHLINK)/minichlink
+	$(MINICHLINK)/minichlink -kT
+
 # Host tests (no board, no device access). One binary per layer; each
 # links only the sources of its layers, so a hidden dependency gives a
 # link error.
@@ -110,4 +117,4 @@ clean :
 	rm -f $(TARGET).elf $(TARGET).bin $(TARGET)_ext.bin $(TARGET).hex $(TARGET).lst $(TARGET).map
 	rm -f test/test_host test/test_host_*
 
-.PHONY : all check strict flash test clean
+.PHONY : all check strict flash attach test clean

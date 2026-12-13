@@ -89,6 +89,9 @@ keep-alive. A charger in PPS mode then sends a Hard Reset, and VBUS goes to
 make terminal      # or: ../ch32fun/minichlink/minichlink -T
 ```
 
+`make terminal` restarts the chip and the output goes back to 5 V;
+`make attach` attaches without a restart.
+
 The terminal start restarts the chip (minichlink `-T` does a reboot). The
 output then goes back to 5 V: about 0.6 s after the restart the board sends
 a Soft_Reset, the charger sends its capabilities again, and the board
