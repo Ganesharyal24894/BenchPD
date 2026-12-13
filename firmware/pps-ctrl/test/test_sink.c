@@ -749,6 +749,119 @@ static void test_shell_limit( void )
 	CHECK( strstr( take_text(), "RANGE charger no PPS" ) != 0 );
 }
 
+// Review findings 1-4: new caps never raise the set point; a discarded
+// caps Request carries the clamped target; a non-compliant source; the
+// clamp without a step walk.
+static void test_review_caps_rules( void )
+{
+	// Fixed 5 V + APDO 9.0-11.0 V 3 A (only high), fixed 5 V + APDO
+	// 3.3-5.9 V 3 A + APDO 9.0-11.0 V 3 A (gap), APDO 3.3-5.9 V 2 A only.
+	static const uint32_t high[2] = { 0x0801912cu, 0xc0dc5a3cu };
+	static const uint32_t gap[3] = { 0x0801912cu, 0xc076213cu, 0xc0dc5a3cu };
+	static const uint32_t low2a[2] = { 0x0801912cu, 0xc0762128u };
+
+	// 1. Limits off, PPS 7.00 V 1.50 A; caps with PPS only from 9 V: no
+	// Request above 7 V; back to fixed 5 V with the old text.
+	ready_pps();
+	console_exec( "set 7 1.5" );
+	step();
+	accept_and_ready();
+	CHECK( s_pe.active.mv == 7000 );
+	(void)take_text();
+	int n = stub_ntx;
+	give_caps( high, 2, BENCH_CAPS_HDR );
+	step();
+	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == 0x1104B12Cu );
+	CHECK( strstr( take_text(), "does not fit the new capabilities. Back to 5 V." ) != 0 );
+	accept_and_ready();
+	// The same in a gap (7 V between 5.9 V and 9 V).
+	ready_pps();
+	console_exec( "set 7 1.5" );
+	step();
+	accept_and_ready();
+	give_caps( gap, 3, BENCH_CAPS_HDR );
+	step();
+	CHECK( last_tx()->obj[0] == 0x1104B12Cu );
+	accept_and_ready();
+	// Above the new maximum: down to it (5.90 V), the current stays.
+	ready_pps();
+	give_caps( BENCH_PDO, 4, BENCH_CAPS_HDR ); // PPS up to 5.9 V
+	step();
+	CHECK( last_tx()->obj[0] == pd_rdo_pps( 4, 5900, 1500 ) );
+	accept_and_ready();
+	// The current above the new limit at the same voltage: cut, never up.
+	ready_pps();
+	console_exec( "set 5 3" );
+	step();
+	accept_and_ready();
+	give_caps( low2a, 2, BENCH_CAPS_HDR );
+	step();
+	CHECK( last_tx()->obj[0] == pd_rdo_pps( 2, 5000, 2000 ) );
+	accept_and_ready();
+	// A fitting target stays as it is.
+	ready_pps();
+	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
+	step();
+	CHECK( last_tx()->obj[0] == 0x5103841Eu );
+	accept_and_ready();
+	(void)take_text();
+
+	// 2. A discarded caps Request, then a limit change in the same pass:
+	// the resend carries the clamped target.
+	bring_up();
+	console_exec( "set 10 1.5" );
+	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
+	stub_txResult = PHY_TX_DISCARDED;
+	step();
+	CHECK( s_pe.capsReqDue && s_pe.capsReq.mv == 10000 );
+	stub_txResult = PHY_TX_OK;
+	limits( true, LIM_V_LO, 7000, 5000 );
+	CHECK( s_pe.capsReq.mv == 7000 );
+	step();
+	CHECK( last_tx()->obj[0] == pd_rdo_pps( 5, 7000, 1500 ) );
+	accept_and_ready();
+	CHECK( rdos_inside( stub_ntx - 1 ) );
+	(void)take_text();
+
+	// 3. PDO 1 not fixed 5 V (non-compliant source): new caps never give a
+	// PPS Request outside the user limits (no fixed 5 V to fall back to:
+	// no Request).
+	static const uint32_t odd[2] = { 0x0002d12cu, 0xc0dc2137u }; // fixed 9 V, APDO 3.3-11 V
+	ready_pps();
+	give_caps( odd, 2, BENCH_CAPS_HDR );
+	step();
+	CHECK( last_tx()->obj[0] == pd_rdo_pps( 2, 9000, 1500 ) ); // inside: allowed
+	accept_and_ready();
+	limits( true, 12000, 21000, 5000 ); // empty range; no fixed 5 V PDO
+	n = stub_ntx;
+	give_caps( odd, 2, BENCH_CAPS_HDR ); // a rescan answer
+	step();
+	CHECK( rdos_inside( n ) );
+	for ( int i = n; i < stub_ntx; i++ )
+		CHECK( stub_tx[i].hardReset || PD_HDR_TYPE( stub_tx[i].header ) != PD_DATA_REQUEST );
+	CHECK( strstr( take_text(), "without a fixed 5 V PDO 1. No Request." ) != 0 );
+	(void)take_text();
+
+	// 4. Clamp across a gap with a raised min V (user action): up to the
+	// next covered voltage, computed from the APDO edges.
+	stub_reset();
+	out_init();
+	pe_init( &s_pe );
+	ctl_init( &s_pe, 0 );
+	step();
+	give_caps( gap, 3, BENCH_CAPS_HDR );
+	step();
+	accept_and_ready();
+	console_exec( "set 5 1.5" );
+	step();
+	accept_and_ready();
+	limits( true, 7000, 21000, 5000 ); // min V in the gap: 9.00 V is the next covered
+	CHECK( s_pe.target.mv == 9000 && s_pe.target.ma == 1500 && s_pe.targetPending );
+	limits( true, 4000, 5000, 5000 ); // max V down: 5.00 V stays
+	CHECK( s_pe.target.mv == 5000 );
+	(void)take_text();
+}
+
 // pe_flash_ok() (control panel D42).
 static void test_policy_flash_ok( void )
 {
@@ -1201,5 +1314,6 @@ int main( void )
 	test_policy_limits();
 	test_policy_flash_ok();
 	test_shell_limit();
+	test_review_caps_rules();
 	return test_summary();
 }

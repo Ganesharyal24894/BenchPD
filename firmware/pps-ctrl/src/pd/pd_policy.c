@@ -80,16 +80,97 @@ static void target_fixed5( pe_t *pe )
 		set_target( pe, &c );
 }
 
-// True when a voltage of the effective range can carry PPS_MIN_MA.
-static bool eff_covered( const pe_t *pe, int32_t mv )
+// The covered part of the effective range r (D36) for APDO i: the
+// voltages where it can carry PPS_MIN_MA, cut by r. false: none.
+static bool apdo_span( const pe_t *pe, uint8_t i, const pps_range_t *r, int32_t *lo, int32_t *hi )
 {
-	return pd_pps_eff_max_ma( pe->pdo, pe->npdo, &pe->user, (uint16_t)mv ) >= PPS_MIN_MA;
+	pd_pdo_info_t info;
+	pd_pdo_decode( pe->pdo[i], &info );
+	if ( info.kind != PDO_KIND_PPS || info.minMv > info.maxMv || info.maxMa < PPS_MIN_MA )
+		return false;
+	int32_t l = pd_pps_low_mv( info.minMv );
+	l = ( l + (int32_t)PPS_STEP_MV - 1 ) / (int32_t)PPS_STEP_MV * (int32_t)PPS_STEP_MV;
+	int32_t h = info.maxMv;
+	if ( l < r->minMv )
+		l = r->minMv;
+	if ( h > r->maxMv )
+		h = r->maxMv;
+	*lo = l;
+	*hi = h;
+	return l <= h;
 }
 
-// Keep a PPS target inside the effective range (control panel D36): mv
-// into the range, out of a gap toward the inside, then ma down to the
-// limit at mv (D3). No fit: fixed 5 V (D38). Every target change of a
-// limit or of new capabilities goes through here.
+// The covered voltage of the effective range nearest to mv in the
+// direction dir (-1: at or below mv, +1: at or above mv), from the APDO
+// edges (no step walk). false: none in that direction.
+static bool nearest_covered( const pe_t *pe, const pps_range_t *r, int32_t mv, int dir, int32_t *out )
+{
+	if ( pe->user.on && pe->user.maxMa < PPS_MIN_MA )
+		return false;
+	bool found = false;
+	int32_t best = 0;
+	for ( uint8_t i = 0; i < pe->npdo && i < PD_MAX_OBJ; i++ )
+	{
+		int32_t lo, hi;
+		if ( !apdo_span( pe, i, r, &lo, &hi ) )
+			continue;
+		int32_t c;
+		if ( dir < 0 )
+		{
+			if ( lo > mv )
+				continue;
+			c = hi < mv ? hi : mv;
+			if ( !found || c > best )
+				best = c;
+		}
+		else
+		{
+			if ( hi < mv )
+				continue;
+			c = lo > mv ? lo : mv;
+			if ( !found || c < best )
+				best = c;
+		}
+		found = true;
+	}
+	*out = best;
+	return found;
+}
+
+// A PPS target at mv (ma cut to the limit there, at least PPS_MIN_MA) if
+// the APDO choice accepts it. true: target set.
+static bool target_pps_at( pe_t *pe, int32_t mv, uint16_t ma )
+{
+	uint16_t lim = pd_pps_eff_max_ma( pe->pdo, pe->npdo, &pe->user, (uint16_t)mv );
+	lim = (uint16_t)( lim / PPS_STEP_MA * PPS_STEP_MA );
+	if ( ma > lim )
+		ma = lim;
+	if ( ma < PPS_MIN_MA )
+		return false;
+	if ( mv == pe->target.mv && ma == pe->target.ma && pe->target.kind == CT_PPS )
+		return true; // inside: no change
+	pd_sel_t sel;
+	pd_select_apdo( pe->pdo, pe->npdo, (uint16_t)mv, ma, &sel );
+	if ( sel.result != SEL_OK || pe->rev < PD_REV_30 )
+		return false;
+	pd_contract_t c;
+	contract_pps( &c, sel.pos, (uint16_t)mv, ma );
+	set_target( pe, &c );
+	return true;
+}
+
+// True when a PPS contract is inside the effective range.
+static bool pps_inside( const pe_t *pe, const pd_contract_t *c )
+{
+	if ( c->kind != CT_PPS )
+		return true;
+	return c->ma >= PPS_MIN_MA && c->ma <= pd_pps_eff_max_ma( pe->pdo, pe->npdo, &pe->user, c->mv );
+}
+
+// Keep a PPS target inside the effective range after a user change of the
+// limits (control panel D36): mv into the range, out of a gap toward the
+// inside, then ma down to the limit at mv (D3). A raised min V moves the
+// set point up: the user asked for it. No fit: fixed 5 V (D38).
 static void limit_target( pe_t *pe )
 {
 	if ( pe->target.kind != CT_PPS || pe->npdo == 0 )
@@ -107,46 +188,43 @@ static void limit_target( pe_t *pe )
 		}
 		else if ( mv > r.maxMv )
 			mv = r.maxMv;
-		int32_t m = mv;
-		while ( m >= r.minMv && m <= r.maxMv && !eff_covered( pe, m ) )
-			m += dir * (int32_t)PPS_STEP_MV;
-		if ( m < r.minMv || m > r.maxMv )
-		{
-			m = mv; // the other way
-			while ( m >= r.minMv && m <= r.maxMv && !eff_covered( pe, m ) )
-				m -= dir * (int32_t)PPS_STEP_MV;
-		}
-		if ( m >= r.minMv && m <= r.maxMv )
-		{
-			uint16_t ma = pe->target.ma;
-			uint16_t lim = pd_pps_eff_max_ma( pe->pdo, pe->npdo, &pe->user, (uint16_t)m );
-			lim = (uint16_t)( lim / PPS_STEP_MA * PPS_STEP_MA );
-			if ( ma > lim )
-				ma = lim;
-			if ( ma < PPS_MIN_MA )
-				ma = PPS_MIN_MA;
-			if ( m == pe->target.mv && ma == pe->target.ma )
-				return; // inside: no change
-			pd_sel_t sel;
-			pd_select_apdo( pe->pdo, pe->npdo, (uint16_t)m, ma, &sel );
-			if ( sel.result == SEL_OK && pe->rev >= PD_REV_30 )
-			{
-				pd_contract_t c;
-				contract_pps( &c, sel.pos, (uint16_t)m, ma );
-				set_target( pe, &c );
+		int32_t m;
+		if ( nearest_covered( pe, &r, mv, dir, &m ) || nearest_covered( pe, &r, mv, -dir, &m ) )
+			if ( target_pps_at( pe, m, pe->target.ma ) )
 				return;
-			}
-		}
 	}
 	target_fixed5( pe );
 }
 
-// True when a PPS contract is inside the effective range.
-static bool pps_inside( const pe_t *pe, const pd_contract_t *c )
+// New capabilities (also a scan answer) never raise the voltage or the
+// current above the present target (review rule): a target that fits
+// stays; a voltage above the new maximum moves down to the highest
+// covered voltage below it; a current above the limit at its voltage is
+// cut. Else (below the new minimum, in a gap, nothing left): fixed 5 V.
+// Return false when the PPS target had to go.
+static bool caps_target( pe_t *pe )
 {
-	if ( c->kind != CT_PPS )
+	if ( pe->target.kind != CT_PPS )
 		return true;
-	return c->ma <= pd_pps_eff_max_ma( pe->pdo, pe->npdo, &pe->user, c->mv );
+	pps_range_t r;
+	pd_pps_eff_range( pe->pdo, pe->npdo, &pe->user, &r );
+	if ( r.any )
+	{
+		int32_t mv = pe->target.mv;
+		int32_t m;
+		if ( mv <= r.maxMv && mv >= r.minMv && nearest_covered( pe, &r, mv, -1, &m ) && m == mv )
+		{
+			if ( target_pps_at( pe, mv, pe->target.ma ) )
+				return true; // fits (the current may be cut)
+		}
+		else if ( mv > r.maxMv && nearest_covered( pe, &r, r.maxMv, -1, &m ) )
+		{
+			if ( target_pps_at( pe, m, pe->target.ma ) )
+				return true; // down to the new maximum
+		}
+	}
+	target_fixed5( pe );
+	return false;
 }
 
 // Go to the start state after a Hard Reset (PD32 9.2.4.9, 9.2.4.1). The
@@ -287,17 +365,17 @@ static void on_caps( pe_t *pe, const pd_msg_t *m, uint32_t now )
 	if ( pe->srcCapResult == SCR_WAIT )
 		pe->srcCapResult = SCR_CAPS;
 
-	// The target into the effective range of the new capabilities (D36),
-	// then keep a PPS target only if it fits them.
+	// The target into the effective range of the new capabilities, never
+	// up (caps_target()); then keep a PPS target only if the APDO choice
+	// and the user limits accept it (D36).
 	bool wasPps = pe->target.kind == CT_PPS;
-	limit_target( pe );
+	bool fallback = !caps_target( pe ) && wasPps;
 	pd_contract_t want;
-	bool fallback = wasPps && pe->target.kind != CT_PPS;
 	if ( pe->target.kind == CT_PPS )
 	{
 		pd_sel_t sel;
 		pd_select_apdo( pe->pdo, pe->npdo, pe->target.mv, pe->target.ma, &sel );
-		if ( pe->rev >= PD_REV_30 && sel.result == SEL_OK )
+		if ( pe->rev >= PD_REV_30 && sel.result == SEL_OK && pps_inside( pe, &pe->target ) )
 			contract_pps( &want, sel.pos, pe->target.mv, pe->target.ma );
 		else
 			fallback = true;
@@ -776,6 +854,10 @@ void pe_set_user_limits( pe_t *pe, const pps_user_t *u )
 {
 	pe->user = *u;
 	limit_target( pe );
+	// A discarded Request for new capabilities goes again from capsReq:
+	// it must carry the clamped target, not the old one.
+	if ( pe->capsReqDue )
+		pe->capsReq = pe->target;
 }
 
 bool pe_flash_ok( const pe_t *pe, uint32_t now )
