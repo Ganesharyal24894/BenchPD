@@ -376,7 +376,10 @@ static void on_caps( pe_t *pe, const pd_msg_t *m, uint32_t now )
 		pd_sel_t sel;
 		pd_select_apdo( pe->pdo, pe->npdo, pe->target.mv, pe->target.ma, &sel );
 		if ( pe->rev >= PD_REV_30 && sel.result == SEL_OK && pps_inside( pe, &pe->target ) )
+		{
 			contract_pps( &want, sel.pos, pe->target.mv, pe->target.ma );
+			pe->target = want; // the object position of the new caps
+		}
 		else
 			fallback = true;
 	}

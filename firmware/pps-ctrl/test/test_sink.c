@@ -862,6 +862,29 @@ static void test_review_caps_rules( void )
 	(void)take_text();
 }
 
+// Round 2: new caps that reorder the PDOs while a clamp is pending: the
+// Requests carry the new object position (never the old one).
+static void test_review_reordered_caps( void )
+{
+	// Fixed 5 V, APDO 3.3-11.0 V 2.75 A at position 2 (was 5).
+	static const uint32_t reorder[2] = { 0x0801912cu, 0xc0dc2137u };
+	ready_pps(); // PPS 9.00 V 1.50 A on APDO 5
+	limits( true, LIM_V_LO, 7000, 5000 ); // clamp pending: 7.00 V
+	CHECK( s_pe.targetPending && s_pe.target.pos == 5 );
+	int n = stub_ntx;
+	give_caps( reorder, 2, BENCH_CAPS_HDR ); // before the clamp Request
+	step();
+	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 2, 7000, 1500 ) );
+	accept_and_ready();
+	CHECK( s_pe.active.pos == 2 && s_pe.target.pos == 2 && !s_pe.targetPending );
+	stub_now += 1000;
+	step();
+	CHECK( stub_ntx == n + 1 ); // no Request with the old position
+	for ( int i = n; i < stub_ntx; i++ )
+		CHECK( stub_tx[i].hardReset || stub_tx[i].nobj != 1 || RDO_POS( stub_tx[i].obj[0] ) <= 2 );
+	(void)take_text();
+}
+
 // pe_flash_ok() (control panel D42).
 static void test_policy_flash_ok( void )
 {
@@ -1315,5 +1338,6 @@ int main( void )
 	test_policy_flash_ok();
 	test_shell_limit();
 	test_review_caps_rules();
+	test_review_reordered_caps();
 	return test_summary();
 }
