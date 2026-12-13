@@ -96,6 +96,14 @@ static void start_caps( const uint32_t *pdo, uint8_t n )
 	give_caps( pdo, n, BENCH_CAPS_HDR );
 	step();
 	accept_and_ready();
+	if ( s_pe.state == PE_WAIT_SRC_CAP )
+	{
+		// Caps with no APDO: one Get_Source_Cap (fix A); the source sends
+		// the same caps again.
+		give_caps( pdo, n, BENCH_CAPS_HDR );
+		step();
+		accept_and_ready();
+	}
 	CHECK( s_pe.state == PE_READY && s_pe.active.kind == CT_FIXED );
 	panel_init( stub_now );
 	pass();

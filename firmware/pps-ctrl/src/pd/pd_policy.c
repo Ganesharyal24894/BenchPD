@@ -287,6 +287,26 @@ static void on_reject_or_wait( pe_t *pe, bool isWait, uint32_t now )
 	}
 }
 
+// After an MCU restart with VBUS on, the source keeps its contract. The
+// answer to the boot Soft_Reset can then be reduced caps: Revision 2.0 or
+// no PPS APDO (bench: header 0x3361 and 0x33a1), while a Get_Source_Cap
+// gets the full caps. So after the first PS_RDY of a boot, ask once for
+// the caps when they are reduced. Once per boot (pe_init() only): it
+// never loops, also with a real PD 2.0 source. No reset; VBUS stays.
+// Its result also goes to srcCapResult (the panel Scan): accepted.
+static void check_reduced_caps( pe_t *pe )
+{
+	if ( pe->firstPsRdyDone )
+		return;
+	pe->firstPsRdyDone = true;
+	pps_range_t r;
+	pd_pps_range( pe->pdo, pe->npdo, &r );
+	if ( pe->rev >= PD_REV_30 && r.any )
+		return;
+	pe->srcCapDue = true;
+	out_puts( "PD: reduced caps, asking again\r\n" );
+}
+
 static void handle_msg( pe_t *pe, const pd_msg_t *m, uint32_t now )
 {
 	uint16_t h = m->header;
@@ -340,6 +360,7 @@ static void handle_msg( pe_t *pe, const pd_msg_t *m, uint32_t now )
 				print_contract( &pe->active );
 				out_puts( "\r\n" );
 			}
+			check_reduced_caps( pe );
 		}
 		else
 		{

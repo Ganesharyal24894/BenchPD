@@ -105,6 +105,7 @@ typedef struct
 	bool gaveUp;           // SinkWaitCap path ended (source not responsive)
 	bool srcCapDue;        // Get_Source_Cap not sent yet
 	uint8_t srcCapResult;  // SCR_* of the last scan
+	bool firstPsRdyDone;   // first PS_RDY of this boot seen (reduced caps check)
 
 	pe_counts_t c;
 } pe_t;

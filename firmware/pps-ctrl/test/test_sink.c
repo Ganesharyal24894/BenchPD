@@ -142,9 +142,16 @@ static void test_policy_refuse( void )
 	step();
 	CHECK( stub_ntx == 1 && PD_HDR_REV( last_tx()->header ) == PD_REV_20 );
 	accept_and_ready();
+	// Reduced caps (fix A): one Get_Source_Cap; the PD 2.0 source sends
+	// the same caps again, and the sink requests 5 V again.
+	CHECK( stub_ntx == 2 && s_pe.state == PE_WAIT_SRC_CAP );
+	give_caps( BENCH_PDO, 1, 0x1161u );
+	step();
+	accept_and_ready();
+	CHECK( stub_ntx == 3 && s_pe.state == PE_READY );
 	console_exec( "set 9 1.5" );
 	CHECK( strstr( take_text(), "PD 2.0" ) != 0 );
-	CHECK( stub_ntx == 1 );
+	CHECK( stub_ntx == 3 );
 }
 
 static void test_policy_reject_wait( void )
@@ -458,6 +465,111 @@ static void ready_pps( void )
 	(void)take_text();
 }
 
+// Number of Get_Source_Cap messages that the sink sent.
+static int n_get_src_cap( void )
+{
+	int n = 0;
+	for ( int i = 0; i < stub_ntx; i++ )
+		n += !stub_tx[i].hardReset && stub_tx[i].nobj == 0 &&
+			pd_is_ctrl( stub_tx[i].header, PD_CTRL_GET_SOURCE_CAP );
+	return n;
+}
+
+// Steps for ms, one per ms.
+static void steps( int ms )
+{
+	for ( int i = 0; i < ms; i++ )
+	{
+		step();
+		stub_now++;
+	}
+}
+
+// Boot with VBUS on: no caps, Soft_Reset after tTypeCSinkWaitCap, Accept,
+// then caps (n PDOs, header hdr), Request, Accept, PS_RDY.
+static void boot_soft_reset( const uint32_t *pdo, uint8_t n, uint16_t hdr )
+{
+	stub_reset();
+	out_init();
+	pe_init( &s_pe );
+	ctl_init( &s_pe, 0 );
+	console_init();
+	step();
+	stub_now += T_SINK_WAIT_CAP_MS + 1;
+	step();
+	CHECK( s_pe.state == PE_WAIT_SR_ACCEPT );
+	stub_rx_ctrl( PD_CTRL_ACCEPT );
+	step();
+	give_caps( pdo, n, hdr );
+	step();
+	CHECK( s_pe.state == PE_WAIT_ACCEPT );
+	accept_and_ready();
+	CHECK( s_pe.state == PE_READY || s_pe.state == PE_WAIT_SRC_CAP );
+}
+
+// Fix A: reduced caps after the boot Soft_Reset (rev 2.0 or no PPS APDO):
+// one Get_Source_Cap after the first PS_RDY of the boot, never more.
+static void test_reduced_caps_once( void )
+{
+	// Rev 2.0, 3 fixed PDOs (bench header 0x3361): one Get_Source_Cap.
+	boot_soft_reset( BENCH_PDO, 3, 0x3361u );
+	CHECK( n_get_src_cap() == 1 );
+	CHECK( strstr( take_text(), "PD: reduced caps, asking again" ) != 0 );
+	// The full rev 3.0 caps come: the 5 V Request again, then PPS works.
+	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
+	step();
+	CHECK( s_pe.state == PE_WAIT_ACCEPT && last_tx()->obj[0] == 0x1104B12Cu );
+	accept_and_ready();
+	CHECK( s_pe.npdo == 5 && s_pe.rev == PD_REV_30 && s_pe.active.kind == CT_FIXED );
+	steps( 20000 );
+	CHECK( n_get_src_cap() == 1 && s_pe.c.hardResetTx == 0 );
+	console_exec( "set 9 1.5" );
+	step();
+	CHECK( last_tx()->obj[0] == 0x5103841Eu );
+
+	// Rev 3.0 with no APDO (bench header 0x33a1): one Get_Source_Cap; a
+	// second reduced answer gives no more.
+	boot_soft_reset( BENCH_PDO, 3, 0x33a1u );
+	CHECK( n_get_src_cap() == 1 );
+	give_caps( BENCH_PDO, 3, 0x33a1u );
+	step();
+	accept_and_ready();
+	steps( 20000 );
+	CHECK( n_get_src_cap() == 1 && s_pe.state == PE_READY && s_pe.active.kind == CT_FIXED );
+	CHECK( s_pe.c.hardResetTx == 0 && s_pe.c.softResetTx == 1 );
+
+	// First caps with an APDO: no Get_Source_Cap.
+	boot_soft_reset( BENCH_PDO, 5, BENCH_CAPS_HDR );
+	steps( 20000 );
+	CHECK( n_get_src_cap() == 0 );
+	CHECK( strstr( take_text(), "reduced caps" ) == 0 );
+
+	// A real PD 2.0 charger at attach: exactly one Get_Source_Cap, also
+	// when it answers Reject, and none after a later Hard Reset.
+	stub_reset();
+	out_init();
+	pe_init( &s_pe );
+	ctl_init( &s_pe, 0 );
+	step();
+	give_caps( BENCH_PDO, 3, 0x1161u );
+	step();
+	accept_and_ready();
+	CHECK( n_get_src_cap() == 1 && s_pe.state == PE_WAIT_SRC_CAP );
+	stub_rx_ctrl( PD_CTRL_REJECT );
+	step();
+	CHECK( s_pe.state == PE_READY && s_pe.active.kind == CT_FIXED );
+	steps( 20000 );
+	CHECK( n_get_src_cap() == 1 );
+	stub_hardResets = 1;
+	step();
+	give_caps( BENCH_PDO, 3, 0x1161u );
+	step();
+	accept_and_ready();
+	steps( 20000 );
+	CHECK( n_get_src_cap() == 1 && s_pe.active.kind == CT_FIXED );
+	(void)take_text();
+}
+
 // New Source_Capabilities in PE_READY: a discarded Request goes again in
 // the next step (impl-notes.md, design decision 1). Else the source waits
 // for it, its tSenderResponse runs out and it sends a Hard Reset.
@@ -761,5 +873,6 @@ int main( void )
 	test_scan_no_caps();
 	test_scan_rules();
 	test_policy_caps_in_ready_discarded();
+	test_reduced_caps_once();
 	return test_summary();
 }
