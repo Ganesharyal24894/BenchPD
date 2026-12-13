@@ -10,8 +10,9 @@
  *
  * Behaviour:
  * 1. At attach, request the fixed 5 V PDO 1. Never a fixed PDO above 5 V.
- * 2. Commands from the SDI terminal (minichlink -T): set, 5v, status, caps,
- *    help.
+ * 2. Shell commands (set, 5v, status, caps, limit, help): on the UART of
+ *    the debug header in normal mode, on the SDI terminal (minichlink -T)
+ *    in service mode (PA0 held at reset).
  * 3. In PPS mode, send the same PPS Request each 5 s (keep-alive).
  * 4. Control panel: SSD1306 display (I2C, PB1/PB3) and two buttons
  *    (PA5, PA0); see notes/control-panel/plan.md.
@@ -52,14 +53,31 @@
 
 static pe_t s_pe;
 
+// UART shell input (control panel D5): echo the typed text, then give the
+// byte to the console. Printable bytes as they are, CR as CR LF,
+// backspace and delete as "\b \b". The SDI terminal has no echo.
+static void uart_rx( uint8_t ch )
+{
+	if ( ch >= 32u && ch <= 126u )
+	{
+		char s[2] = { (char)ch, 0 };
+		out_puts( s );
+	}
+	else if ( ch == '\r' )
+		out_puts( "\r\n" );
+	else if ( ch == 8u || ch == 127u )
+		out_puts( "\b \b" );
+	console_rx_byte( ch );
+}
+
 int main( void )
 {
 	SystemInit();
 
 	// Service mode (PA0 held at reset, control panel D10): SDI stays on and
-	// the SDI terminal runs. Else the debug header is the UART (step 1a test
-	// form: a banner and an echo; no shell yet). Read PA0 first, before
-	// anything can turn the SDI pins off.
+	// the shell runs on the SDI terminal. Else the debug header is the UART
+	// and the shell runs there (one console per boot, D7). Read PA0 first,
+	// before anything can turn the SDI pins off.
 	bool service = board_service_mode();
 
 	// Reset flags of this boot (RM section 3.4.8, plan.md F7).
@@ -71,7 +89,6 @@ int main( void )
 	{
 		board_debug_pins_to_uart(); // SDI off from here (until a reset with PA0 held)
 		uart_init();
-		uart_test_banner( "pps-ctrl " FW_VERSION " UART\r\n" );
 	}
 	out_init();
 	// The display init holds the CPU for some ms: do it before the PD
@@ -110,12 +127,10 @@ int main( void )
 		uint32_t now = phy_now_ms();
 		pe_step( &s_pe, now ); // PD first
 		if ( service )
-		{
 			sdi_poll( console_rx_byte, out_take );
-			console_poll();
-		}
 		else
-			uart_test_echo();
+			uart_poll( uart_rx, out_take );
+		console_poll();
 		key_ev_t ev;
 		if ( keys_step( buttons_raw(), now, &ev ) )
 			panel_key( &ev, now );

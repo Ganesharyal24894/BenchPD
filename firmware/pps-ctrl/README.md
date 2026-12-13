@@ -50,7 +50,7 @@ make test     # host tests, no board
 | `src/lib/` | Small helpers: CRC-32, text output ring, text port types, framebuffer (`gfx`) and 5x7 font. | C headers only (`out.c` also `ch32fun.h`) |
 | `src/pd/` | USB PD logic: messages, set-point limits, PHY port (`pd_phy.h`), sink policy engine. No hardware access. | `lib/`, `pd/` |
 | `src/app/` | User control: command parser, control API (`ctl`), caps and status text (`report`), console, key events (`keys`), panel screens (`panel`, `view`). No hardware access. | `lib/`, `pd/`, `app/` |
-| `src/board/` | Hardware access: reset flags, USBPD PHY and interrupt, SDI terminal link, bit-bang I2C, SSD1306 display, buttons. | `lib/`, `pd/`, `board/`, `ch32fun.h` |
+| `src/board/` | Hardware access: reset flags and service mode, USBPD PHY and interrupt, SDI terminal link, UART, bit-bang I2C, SSD1306 display, buttons, flash pages. | `lib/`, `pd/`, `board/`, `ch32fun.h` |
 | `test/` | Host tests, test helpers and the PHY stub (`test/fakes/`). | `lib/`, `pd/`, `app/`, `test/` |
 
 Includes use the layer prefix, for example `#include "pd/pd_msg.h"`.
@@ -126,8 +126,14 @@ The debug header P3 has two uses. The firmware chooses one at each reset:
 - Normal mode (PA0 not held): the firmware turns SDI off and uses the
   header as a UART (USART3, 115200 8N1): TX = PC18 (P3-4), RX = PC19
   (P3-3), GND = P3-2. Connect a 3.3 V USB-TTL adapter: adapter TX to P3-3,
-  adapter RX to P3-4, GND to P3-2, no 3V3 wire. (Step 1a test form: the
-  board sends `pps-ctrl <version> UART` once and echoes each byte.)
+  adapter RX to P3-4, GND to P3-2, no 3V3 wire. The shell runs there,
+  with the same commands and replies as the SDI terminal. The board
+  echoes what you type (CR as a new line, backspace as `\b \b`), so a
+  plain serial terminal shows it; the reply then repeats the line as
+  `> <line>`.
+  Shell rule: send one command line at a time and wait for its reply
+  before the next line. While a line waits to run, the board drops new
+  input; a long reply can fill the 2 KB text buffer.
 - Service mode: hold the back/down button (PA0) while the board starts.
   SDI stays on for that boot: WCH-LinkE flashing, debugging and the SDI
   terminal as before.
