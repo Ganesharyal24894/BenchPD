@@ -553,7 +553,7 @@ void panel_step( uint32_t now )
 	build( &m );
 	if ( s_drawnValid && memcmp( &m, &s_drawn, sizeof( m ) ) == 0 )
 		return; // no change: no drawing
-	memset( s_back.px, 0, sizeof( s_back.px ) );
+	gfx_clear( &s_back ); // 4 bytes at a time
 	if ( m.screen == SCR_SETVI )
 		draw_setvi( &s_back, &m );
 	else if ( m.screen == SCR_SCAN )

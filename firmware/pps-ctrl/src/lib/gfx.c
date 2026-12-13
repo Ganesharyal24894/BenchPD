@@ -3,6 +3,7 @@
 // The 7-seg glyphs follow seg7_glyph() of the control panel canvas
 // renderer (w 11, h 21, t 3, gap 2), in integer arithmetic.
 
+#include <stddef.h>
 #include <string.h>
 
 #include "lib/font5x7.h"
@@ -12,8 +13,18 @@
 #define OP_ON  1
 #define OP_INV 2
 
+// 4 framebuffer bytes at a time (clear, sync). may_alias: the bytes are
+// read and written through this type.
+typedef uint32_t __attribute__( ( may_alias ) ) word_t;
+#define CHUNK_WORDS ( GFX_CHUNK_COLS / 4 )
+// The word access needs px 4-byte aligned and the rows and chunks whole
+// words.
+_Static_assert( offsetof( gfx_t, px ) % 4 == 0, "px must start on a 4-byte edge" );
+_Static_assert( _Alignof( gfx_t ) >= 4, "gfx_t must be 4-byte aligned" );
+_Static_assert( GFX_W % 4 == 0 && GFX_CHUNK_COLS % 4 == 0, "rows and chunks must be whole words" );
+
 // Apply op to the bits of mask in one column byte.
-static void put( gfx_t *g, int page, int x, uint8_t mask, int op )
+static inline __attribute__( ( always_inline ) ) void put( gfx_t *g, int page, int x, uint8_t mask, int op )
 {
 	uint8_t *b = &g->px[page][x];
 	uint8_t v = *b;
@@ -30,18 +41,16 @@ static void put( gfx_t *g, int page, int x, uint8_t mask, int op )
 	}
 }
 
-// Apply op to a column of up to 24 pixels: bit k of bits = row y + k.
+// Apply op to a column of up to 24 pixels: bit k of bits = row y + k
+// (y >= 0). One column byte per page that the column covers.
 static void column( gfx_t *g, int x, int y, uint32_t bits, int op )
 {
-	if ( x < 0 || x >= GFX_W || !bits )
+	if ( x < 0 || x >= GFX_W )
 		return;
-	for ( int p = y / 8; p < GFX_PAGES && p * 8 < y + 24; p++ )
-	{
-		int s = y - p * 8;
-		uint32_t m = s >= 0 ? bits << s : bits >> -s;
+	uint32_t m = bits << ( y & 7 );
+	for ( int p = y >> 3; m && p < GFX_PAGES; p++, m >>= 8 )
 		if ( m & 0xFFu )
 			put( g, p, x, (uint8_t)m, op );
-	}
 }
 
 // Apply op to a box, whole bytes per page where the box covers them.
@@ -69,11 +78,31 @@ void gfx_init( gfx_t *g )
 
 void gfx_clear( gfx_t *g )
 {
-	box( g, 0, 0, GFX_W, GFX_H, OP_OFF );
+	// 4 bytes at a time; a chunk is marked only if it had a lit pixel.
+	for ( unsigned p = 0; p < GFX_PAGES; p++ )
+		for ( unsigned c = 0; c < GFX_CHUNKS_PER_PAGE; c++ )
+		{
+			word_t *w = (word_t *)&g->px[p][c * GFX_CHUNK_COLS];
+			uint32_t any = 0;
+			for ( unsigned i = 0; i < CHUNK_WORDS; i++ )
+			{
+				any |= w[i];
+				w[i] = 0;
+			}
+			if ( any )
+				g->dirty |= 1u << ( p * GFX_CHUNKS_PER_PAGE + c );
+		}
 }
 
 void gfx_text( gfx_t *g, uint8_t x, uint8_t y, const char *s, bool on )
 {
+	// A glyph column byte covers page y / 8 and, when y is not on a page
+	// edge, the next page.
+	int op = on ? OP_ON : OP_OFF;
+	int p = y >> 3, sh = y & 7;
+	bool two = sh && p + 1 < GFX_PAGES;
+	if ( p >= GFX_PAGES )
+		return;
 	int cx = x;
 	for ( ; *s && cx < GFX_W; s++, cx += FONT5X7_ADVANCE )
 	{
@@ -81,8 +110,14 @@ void gfx_text( gfx_t *g, uint8_t x, uint8_t y, const char *s, bool on )
 		if ( c < FONT5X7_FIRST || c >= FONT5X7_FIRST + FONT5X7_COUNT )
 			continue;
 		const uint8_t *glyph = &font5x7[( c - FONT5X7_FIRST ) * FONT5X7_COLS];
-		for ( int i = 0; i < FONT5X7_COLS; i++ )
-			column( g, cx + i, y, glyph[i], on ? OP_ON : OP_OFF );
+		for ( int i = 0; i < FONT5X7_COLS && cx + i < GFX_W; i++ )
+		{
+			unsigned m = (unsigned)glyph[i] << sh;
+			if ( m & 0xFFu )
+				put( g, p, cx + i, (uint8_t)m, op );
+			if ( two && ( m >> 8 ) )
+				put( g, p + 1, cx + i, (uint8_t)( m >> 8 ), op );
+		}
 	}
 }
 
@@ -103,41 +138,57 @@ static uint8_t seg7_segs( char c )
 	return 0;
 }
 
+// Horizontal segment (a, g, d) with its centre row cy: columns 2-8, 3 rows
+// thick, bevelled ends (column x has the rows cy - k .. cy + k, k = the
+// lower of 1, x - 2 and 8 - x).
+static void seg_h( uint32_t col[GFX_SEG7_W], int cy )
+{
+	for ( int x = 2; x <= 8; x++ )
+	{
+		int k = x - 2 < 8 - x ? x - 2 : 8 - x;
+		if ( k > 1 )
+			k = 1;
+		col[x] |= ( ( 1u << ( 2 * k + 1 ) ) - 1u ) << ( cy - k );
+	}
+}
+
+// Vertical segment (b, c, e, f) with its centre column cx, rows ys + 1 ..
+// ye - 1, bevelled ends (column cx + d has the rows ys + 1 + |d| ..
+// ye - 1 - |d|).
+static void seg_v( uint32_t col[GFX_SEG7_W], int cx, int ys, int ye )
+{
+	for ( int d = -1; d <= 1; d++ )
+	{
+		int ad = d < 0 ? -d : d;
+		col[cx + d] |= ( 1u << ( ye - ad ) ) - ( 1u << ( ys + 1 + ad ) );
+	}
+}
+
 // Pixel columns of one 7-seg glyph (bit y = row y). Returns the advance.
 static int seg7_glyph( char c, uint32_t col[GFX_SEG7_W] )
 {
 	// Geometry for w 11, h 21, t 3: cross offsets -1..1, left centre
 	// column 1, right centre column 9, rows a 1, g 10, d 19.
 	const int xl = 1, xr = 9, ya = 1, yg = 10, yd = 19;
-	memset( col, 0, sizeof( uint32_t ) * GFX_SEG7_W );
+	for ( int i = 0; i < GFX_SEG7_W; i++ )
+		col[i] = 0;
 	uint8_t segs = seg7_segs( c );
 	if ( segs )
 	{
-		for ( int s = 0; s < 7; s++ )
-		{
-			if ( !( segs & ( 1u << s ) ) )
-				continue;
-			for ( int d = -1; d <= 1; d++ )
-			{
-				int ad = d < 0 ? -d : d;
-				if ( s == 0 || s == 3 || s == 6 )
-				{
-					// a, d, g: horizontal, bevelled ends.
-					int cy = s == 0 ? ya : s == 6 ? yg : yd;
-					for ( int x = xl + 1 + ad; x < xr - ad; x++ )
-						col[x] |= 1u << ( cy + d );
-				}
-				else
-				{
-					// b, c, e, f: vertical, bevelled ends.
-					int cx = ( s == 4 || s == 5 ) ? xl : xr;
-					int ys = ( s == 1 || s == 5 ) ? ya : yg;
-					int ye = ( s == 1 || s == 5 ) ? yg : yd;
-					for ( int y = ys + 1 + ad; y < ye - ad; y++ )
-						col[cx + d] |= 1u << y;
-				}
-			}
-		}
+		if ( segs & 0x01u )
+			seg_h( col, ya ); // a
+		if ( segs & 0x02u )
+			seg_v( col, xr, ya, yg ); // b
+		if ( segs & 0x04u )
+			seg_v( col, xr, yg, yd ); // c
+		if ( segs & 0x08u )
+			seg_h( col, yd ); // d
+		if ( segs & 0x10u )
+			seg_v( col, xl, yg, yd ); // e
+		if ( segs & 0x20u )
+			seg_v( col, xl, ya, yg ); // f
+		if ( segs & 0x40u )
+			seg_h( col, yg ); // g
 		return GFX_SEG7_ADV;
 	}
 	if ( c == '.' )
@@ -212,13 +263,21 @@ void gfx_invert( gfx_t *g, uint8_t x, uint8_t y, uint8_t w, uint8_t h )
 
 void gfx_sync( gfx_t *dst, const gfx_t *src )
 {
-	for ( int p = 0; p < GFX_PAGES; p++ )
-		for ( int x = 0; x < GFX_W; x++ )
-			if ( dst->px[p][x] != src->px[p][x] )
+	// 4 bytes at a time; a chunk is marked only if a byte changes.
+	for ( unsigned p = 0; p < GFX_PAGES; p++ )
+		for ( unsigned c = 0; c < GFX_CHUNKS_PER_PAGE; c++ )
+		{
+			word_t *d = (word_t *)&dst->px[p][c * GFX_CHUNK_COLS];
+			const word_t *s = (const word_t *)&src->px[p][c * GFX_CHUNK_COLS];
+			uint32_t diff = 0;
+			for ( unsigned i = 0; i < CHUNK_WORDS; i++ )
 			{
-				dst->px[p][x] = src->px[p][x];
-				dst->dirty |= GFX_CHUNK_BIT( (unsigned)p, (unsigned)x );
+				diff |= d[i] ^ s[i];
+				d[i] = s[i];
 			}
+			if ( diff )
+				dst->dirty |= 1u << ( p * GFX_CHUNKS_PER_PAGE + c );
+		}
 }
 
 bool gfx_get( const gfx_t *g, uint8_t x, uint8_t y )

@@ -10,7 +10,8 @@
 #define PIN_SDA PB1
 #define PIN_SCL PB3
 
-#define HALF_US     5  // half of the SCL period: 100 kHz at most
+#define HALF_US     3  // half of the SCL period; with the call and GPIO
+                       // time the clock is about 85 kHz (bench)
 #define SCL_WAIT_US 50 // SCL high time limit after release (the SSD1306
                        // does not stretch the clock; no module = no pull-up)
 
