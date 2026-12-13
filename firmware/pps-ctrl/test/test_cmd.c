@@ -1,6 +1,8 @@
 // Host tests for src/app/cmd: the command parser.
 // Build and run: "make test" in firmware/pps-ctrl/.
 
+#include <string.h>
+
 #include "app/cmd.h"
 #include "test.h"
 
@@ -84,9 +86,44 @@ static void test_cmd_limit( void )
 	CHECK( c.kind == CMD_ERROR );
 }
 
+// preset and readback (control panel D59).
+static void test_cmd_preset_readback( void )
+{
+	cmd_t c;
+	cmd_parse( "preset", &c );
+	CHECK( c.kind == CMD_PRESET && c.form == PRE_LIST );
+	cmd_parse( "Preset USE 1", &c );
+	CHECK( c.kind == CMD_PRESET && c.form == PRE_USE && c.slot == 1 );
+	cmd_parse( "preset save 10", &c );
+	CHECK( c.kind == CMD_PRESET && c.form == PRE_SAVE && c.slot == 10 );
+	const char *bad[] = { "preset use", "preset use 0", "preset use 11", "preset save 1.5", "preset save x",
+		"preset clear 1", "preset 3", "preset use 1 2", "preset use 010" };
+	for ( unsigned i = 0; i < sizeof( bad ) / sizeof( bad[0] ); i++ )
+	{
+		cmd_parse( bad[i], &c );
+		CHECK( c.kind == CMD_ERROR && c.err && strcmp( c.err, "use: preset, preset use <1-10> or preset save <1-10>" ) == 0 );
+	}
+	cmd_parse( "readback", &c );
+	CHECK( c.kind == CMD_READBACK && c.form == RBF_QUERY );
+	cmd_parse( "readback on", &c );
+	CHECK( c.kind == CMD_READBACK && c.form == RBF_ON );
+	cmd_parse( "readback OFF", &c );
+	CHECK( c.kind == CMD_READBACK && c.form == RBF_OFF );
+	cmd_parse( "readback check", &c );
+	CHECK( c.kind == CMD_READBACK && c.form == RBF_CHECK );
+	const char *bad2[] = { "readback now", "readback on off", "readback check 1" };
+	for ( unsigned i = 0; i < sizeof( bad2 ) / sizeof( bad2[0] ); i++ )
+	{
+		cmd_parse( bad2[i], &c );
+		CHECK( c.kind == CMD_ERROR && c.err &&
+			strcmp( c.err, "use: readback, readback on, readback off or readback check" ) == 0 );
+	}
+}
+
 int main( void )
 {
 	test_cmd();
 	test_cmd_limit();
+	test_cmd_preset_readback();
 	return test_summary();
 }

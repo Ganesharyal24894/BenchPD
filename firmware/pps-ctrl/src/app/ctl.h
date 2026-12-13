@@ -9,6 +9,9 @@
 
 #include <stdint.h>
 
+#include <stdbool.h>
+
+#include "app/settings.h"
 #include "pd/pd_policy.h"
 #include "pd/pps_limits.h"
 
@@ -29,8 +32,9 @@ int ctl_set_pps( uint32_t mvIn, uint32_t maIn, ctl_set_t *r );
 // pe_request_5v(). Return PE_REQ_*.
 int ctl_set_5v( void );
 
-// User limits (control panel D36): pe_set_user_limits(), then a save
-// (settings_save(); the flash write comes later, D42).
+// User limits (control panel D36): pe_set_user_limits(), then a save of
+// the snapshot with the new limits (settings_save(); the flash write comes
+// later, D42).
 void ctl_set_limits( const pps_user_t *u );
 // The same at boot, from the saved record: no save.
 void ctl_load_limits( const pps_user_t *u );
@@ -40,6 +44,60 @@ const pps_user_t *ctl_user_limits( void );
 // Scan: pe_request_src_caps(). Return PE_REQ_OK, PE_REQ_BUSY or
 // PE_REQ_NO_CAPS. The result shows in ctl_pe()->srcCapResult.
 int ctl_scan( void );
+
+// ------------------------------------------------------------ presets (D51-D53)
+
+// ctl_preset_use() result for an empty slot (not a PE_REQ_* value).
+#define CTL_PRESET_EMPTY 20
+
+// Slot k (0..PRESET_N-1) of the snapshot.
+const preset_t *ctl_preset( uint8_t k );
+
+// Request slot k: ctl_set_pps() with the slot values (the same checks as
+// "set"; no clamp). Empty slot: CTL_PRESET_EMPTY, no request. Return
+// r->result.
+int ctl_preset_use( uint8_t k, ctl_set_t *r );
+
+// The value that a preset save stores now (D51): a PPS target gives its mv
+// and ma; the fixed 5 V target gives 5.00 V / 1.00 A (D2). Return true for
+// a PPS target.
+bool ctl_save_value( uint16_t *mv, uint16_t *ma );
+
+// Store the present target in slot k: a PPS target gives its mv and ma;
+// the fixed 5 V target gives 5.00 V / 1.00 A (D2). Then a save. Return
+// true for a PPS target.
+bool ctl_preset_save( uint8_t k );
+
+// D53: slot k is not empty and a recall now would be refused (no caps,
+// rev 2.0, no usable APDO, outside the effective range or above its
+// current). The same check as ctl_preset_use() (pe_check_pps()).
+bool ctl_preset_na( uint8_t k );
+
+// ------------------------------------------------------------ readback (D54-D56)
+
+// One PPS status check: pe_request_pps_status(). PE_REQ_NOT_PPS is kept
+// as the result "no PPS contract" until the next check starts.
+int ctl_readback_check( void );
+
+// Result of the last check of this boot (D55), for the panel and the shell.
+#define CTL_RB_NOT_CHECKED 0
+#define CTL_RB_CHECKING    1
+#define CTL_RB_NO_PPS      2
+#define CTL_RB_DATA        3 // see ctl_pe()->ppsSt, ppsStClSeen
+#define CTL_RB_TIMEOUT     4
+#define CTL_RB_NOT_SUP     5
+int ctl_readback_result( void );
+
+// "Show on home" (saved). ctl_set_readback_show() saves the switch only.
+bool ctl_readback_show( void );
+void ctl_set_readback_show( bool on );
+
+// Measured values of the last PPS_Status data of this boot when they are
+// fresh: V and I both given, the same contract (ppsStRdo = active.rdo) and
+// at most CTL_RB_FRESH_MS old; an open check does not end them. Return
+// false else.
+#define CTL_RB_FRESH_MS 3000u
+bool ctl_readback_fresh( uint32_t now, uint16_t *mv, uint16_t *ma, bool *cl );
 
 // Read-only state for the report text and a later display.
 const pe_t *ctl_pe( void );

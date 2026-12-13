@@ -14,6 +14,12 @@
 
 #define DISPLAY_RETRY_MS 2000u // init again after this time with no display
 
+// Contrast (SSD1306 datasheet rev 1.1, 10.1.7: command 81h, then 00h-FFh;
+// the segment current goes up with the value). Normal: the init value.
+// Dim (control panel D57): a planner value; the bench check sets it.
+#define DISPLAY_CONTRAST     0x8Fu
+#define DISPLAY_CONTRAST_DIM 0x01u
+
 // Probe 0x3C, then 0x3D; send the init sequence. Call after i2c_init().
 void display_init( uint32_t now );
 
@@ -23,6 +29,11 @@ void display_init( uint32_t now );
 // init all chunks of g are sent again. With no display: init again each
 // DISPLAY_RETRY_MS, else do nothing.
 void display_poll( gfx_t *g, uint32_t now );
+
+// Dim on or off (control panel D57). The next display_poll() sends the
+// contrast command when the level differs from the last level sent (then
+// no chunk in that pass); after an init it sends the dim level again.
+void display_set_dim( bool dim );
 
 // 7-bit address that answered, 0 = no display.
 uint8_t display_addr( void );

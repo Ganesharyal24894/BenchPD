@@ -32,6 +32,7 @@
 #define PE_READY            4 // PE_SNK_Ready
 #define PE_WAIT_SR_ACCEPT   5 // PE_SNK_Send_Soft_Reset (PD32 9.2.5.2)
 #define PE_WAIT_SRC_CAP     6 // PE_SNK_Get_Source_Cap (PD32 9.2.4.12)
+#define PE_WAIT_PPS_ST      7 // PE_SNK_Get_PPS_Status (PD32 9.2.11.3.1)
 
 // Result of the last Get_Source_Cap (scan).
 #define SCR_NONE    0 // no scan yet
@@ -39,6 +40,13 @@
 #define SCR_CAPS    2 // Source_Capabilities received
 #define SCR_TIMEOUT 3 // no answer in tSenderResponse
 #define SCR_NOT_SUP 4 // Not_Supported or Reject received
+
+// Result of the last Get_PPS_Status (control panel D54).
+#define PST_NONE    0 // no check, or the check was dropped or reset
+#define PST_WAIT    1 // Get_PPS_Status due or sent
+#define PST_DATA    2 // PPS_Status received and decoded (ppsSt)
+#define PST_TIMEOUT 3 // no answer in tSenderResponse
+#define PST_NOT_SUP 4 // Not_Supported, Reject or a PPS_Status that does not decode
 
 #define CT_NONE  0
 #define CT_FIXED 1
@@ -77,6 +85,11 @@ typedef struct
 	uint32_t sinkTxNg;      // sink AMS delayed by Rp = SinkTxNG
 	uint32_t sinkTxForced;  // keep-alive sent with Rp = SinkTxNG (T_PPS_FORCE_MS)
 	uint32_t protocolErr;
+	uint32_t ppsStTx;      // Get_PPS_Status sent
+	uint32_t ppsStRx;      // PPS_Status received in the wait state
+	uint32_t ppsStTimeout; // no answer in tSenderResponse
+	uint32_t ppsStNotSup;  // Not_Supported or Reject to Get_PPS_Status
+	uint32_t ppsStLate;    // PPS_Status in PE_READY (Soft_Reset)
 } pe_counts_t;
 
 typedef struct
@@ -107,6 +120,13 @@ typedef struct
 	uint8_t srcCapResult;  // SCR_* of the last scan
 	bool firstPsRdyDone;   // first PS_RDY of this boot seen (reduced caps check)
 	pps_user_t user;       // user limits (control panel D36), a copy
+	bool ppsStDue;         // Get_PPS_Status not sent yet
+	uint8_t ppsStResult;   // PST_* of the last check
+	pd_pps_status_t ppsSt; // data of the last PST_DATA
+	uint32_t ppsStMs;      // time of that data
+	uint32_t ppsStRdo;     // active.rdo at that time
+	bool ppsStHave;        // a PST_DATA in this boot (ppsSt holds it)
+	bool ppsStClSeen;      // a PPS_Status of this boot had OMF = 1 (D55)
 
 	pe_counts_t c;
 } pe_t;
@@ -124,12 +144,18 @@ void pe_step( pe_t *pe, uint32_t nowMs );
 #define PE_REQ_SAME    4 // already the active contract
 #define PE_REQ_BAD_PDO 5 // PDO 1 is not a fixed 5 V PDO
 #define PE_REQ_REFUSED 6 // set point outside the limits (see sel)
+#define PE_REQ_NOT_PPS 7 // no PPS contract
 
 // Ask for a PPS set point. mv and ma must be rounded to 20 mV and 50 mA.
 // No Request goes out if the result is not PE_REQ_OK. Outside the user
 // limits: PE_REQ_REFUSED with SEL_LIMIT. Equal to the active PPS
 // contract: PE_REQ_SAME (the target is the active contract again).
 int pe_request_pps( pe_t *pe, uint16_t mv, uint16_t ma, pd_sel_t *sel );
+
+// The checks of pe_request_pps() with no state change and no BUSY result:
+// PE_REQ_NO_CAPS, PE_REQ_REV20, PE_REQ_REFUSED (see sel) or PE_REQ_OK
+// (sel->pos set). The preset n/a rule uses it (control panel D53).
+int pe_check_pps( const pe_t *pe, uint16_t mv, uint16_t ma, pd_sel_t *sel );
 
 // Ask for the fixed 5 V PDO 1.
 int pe_request_5v( pe_t *pe );
@@ -150,6 +176,14 @@ bool pe_flash_ok( const pe_t *pe, uint32_t now );
 // Sets srcCapResult to SCR_WAIT. Return PE_REQ_OK, PE_REQ_BUSY or
 // PE_REQ_NO_CAPS.
 int pe_request_src_caps( pe_t *pe );
+
+// Ask for the PPS status of the source (Get_PPS_Status, control panel
+// D54). The check has the lowest priority in PE_READY (after a Request, a
+// keep-alive and a scan), never goes at SinkTxNG and ends in PE_READY with
+// ppsStResult set; readyMs does not restart. Return PE_REQ_NO_CAPS,
+// PE_REQ_BUSY (not Ready, or a Request, scan or check is due),
+// PE_REQ_REV20, PE_REQ_NOT_PPS or PE_REQ_OK (ppsStResult = PST_WAIT).
+int pe_request_pps_status( pe_t *pe );
 
 const char *pe_state_name( uint8_t state );
 

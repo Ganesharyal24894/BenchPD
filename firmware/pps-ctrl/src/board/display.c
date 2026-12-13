@@ -22,7 +22,7 @@ static const uint8_t s_init[] = {
 	0xA1,       // segment remap
 	0xC8,       // COM scan direction: remapped
 	0xDA, 0x12, // COM pins
-	0x81, 0x8F, // contrast
+	0x81, DISPLAY_CONTRAST, // contrast
 	0xD9, 0xF1, // pre-charge period
 	0xDB, 0x40, // VCOMH level
 	0xA4,       // display follows RAM
@@ -34,6 +34,8 @@ static uint8_t s_addr;    // 0 = no display
 static uint32_t s_tryMs;  // time of the last init attempt
 static bool s_sendAll;    // after an init: send all chunks
 static uint8_t s_next;    // next chunk to look at (round robin)
+static bool s_dim;        // dim wanted (D57)
+static uint8_t s_level;   // contrast in the display now
 
 static bool init_at( uint8_t addr )
 {
@@ -49,6 +51,12 @@ void display_init( uint32_t now )
 	else if ( init_at( 0x3D ) )
 		s_addr = 0x3D;
 	s_sendAll = s_addr != 0;
+	s_level = DISPLAY_CONTRAST; // the init sets it
+}
+
+void display_set_dim( bool dim )
+{
+	s_dim = dim;
 }
 
 uint8_t display_addr( void )
@@ -62,6 +70,20 @@ void display_poll( gfx_t *g, uint32_t now )
 	{
 		if ( (uint32_t)( now - s_tryMs ) >= DISPLAY_RETRY_MS )
 			display_init( now );
+		return;
+	}
+	uint8_t want = s_dim ? DISPLAY_CONTRAST_DIM : DISPLAY_CONTRAST;
+	if ( want != s_level )
+	{
+		// The contrast command only in this pass (D57).
+		const uint8_t cmd[] = { CTRL_CMD, 0x81, want };
+		if ( i2c_write( s_addr, cmd, (uint8_t)sizeof( cmd ) ) )
+			s_level = want;
+		else
+		{
+			s_addr = 0; // display lost: init again later
+			s_tryMs = now;
+		}
 		return;
 	}
 	if ( s_sendAll )

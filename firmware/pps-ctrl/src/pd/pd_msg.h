@@ -40,6 +40,7 @@
 #define PD_CTRL_WAIT                0x0Cu
 #define PD_CTRL_SOFT_RESET          0x0Du
 #define PD_CTRL_NOT_SUPPORTED       0x10u
+#define PD_CTRL_GET_PPS_STATUS      0x14u
 
 // Data Message types (PD32 Table 6.5).
 #define PD_DATA_SOURCE_CAP     0x01u
@@ -48,6 +49,9 @@
 #define PD_DATA_SINK_CAP       0x04u
 #define PD_DATA_ALERT          0x06u
 #define PD_DATA_VENDOR_DEFINED 0x0Fu
+
+// Extended Message types (PD32 Table 6.53).
+#define PD_EXT_PPS_STATUS 0x0Cu
 
 // Maximum number of data objects in one message (PD32 Table 6.2: 3-bit
 // field; section 6.1.4: 7 data objects).
@@ -125,6 +129,30 @@ uint32_t pd_rdo_pps( uint8_t pos, uint16_t mv, uint16_t ma );
 // current. All flags 0 (no Dual-Role, Higher Capability 0, not USB
 // communications capable, no Fast Role Swap).
 uint32_t pd_sink_pdo_5v( void );
+
+// ------------------------------------------------------------ PPS_Status
+
+// PPS Status Data Block (PD32 Table 6.58), raw fields.
+typedef struct
+{
+	uint16_t vRaw; // Output Voltage, 20 mV units; PPS_ST_V_NONE = not supported
+	uint8_t iRaw;  // Output Current, 50 mA units; PPS_ST_I_NONE = not supported
+	uint8_t flags; // Real Time Flags: PTF bits 2-1, OMF bit 3
+} pd_pps_status_t;
+
+#define PPS_ST_V_NONE      0xFFFFu
+#define PPS_ST_I_NONE      0xFFu
+#define PPS_ST_OMF( f )    ( ( ( f ) >> 3 ) & 1u ) // 1 = Current Limit mode
+
+// Decode a received PPS_Status message (header hdr, nobj data objects).
+// The message is one chunk of a Chunked Extended Message (the sink sets
+// Unchunked Extended Messages Supported = 0 in its RDO). The objects hold
+// the bytes in order: obj[0] bits 15-0 = Extended Message Header (PD32
+// Table 6.50), bits 31-16 = PPSSDB bytes 0-1; obj[1] bits 15-0 = PPSSDB
+// bytes 2-3, bits 31-16 = pad. Return true only for Extended = 1, type
+// PPS_Status, 2 objects or more, Chunked = 1, Chunk Number 0, Request
+// Chunk 0 and Data Size 4.
+bool pd_pps_status_decode( uint16_t hdr, uint8_t nobj, const uint32_t *obj, pd_pps_status_t *st );
 
 // ------------------------------------------------------------ protocol layer
 

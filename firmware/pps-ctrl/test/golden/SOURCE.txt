@@ -1,14 +1,17 @@
-Golden frames of the control panel (plan steps 4b and 4c, decisions D29,
-D46)
+Golden frames of the control panel (plan steps 4b, 4c and 4d, decisions
+D29, D46, D60)
 
-Canvas: version 1797171992-fb32 (approved by the owner, 2026-12-13):
-Set V/I and Limits in navigation model A, the scan list with a pointer,
-home with the Limits item and the L tag. The home screens (H4 with the
-3-line state block) are the same as in version 1797168076-4d12; the scan
-status screens are the same as in version 1797166530-2703.
+Canvas: version 1797184179-5a20 (2026-12-13): Presets, Readback and the
+readback home tags (owner-approved), with new text frames (empty, n/a and
+limit refusal, not supported, no answer) that wait for the owner's final
+OK; implemented as drawn.
+The frames of steps 4b and 4c are the same as in version 1797171992-fb32
+(Set V/I and Limits in navigation model A, the scan list with a pointer,
+home with the Limits item and the L tag; the home screens of version
+1797168076-4d12; the scan status screens of version 1797166530-2703).
 Renderer: firmware/hwtest/uimock/render.c (not in git), with a second
 screen table for the golden-only frames. sha256 of that render.c:
-b00838bc9ca2cee2e75527c4a3a6631a96eedd074dd0cf8a799d7f629b350577
+26a368b2aba590e6c6f81c12b3e41f2f7c10ef0edc9fb7a313b4924545fa700f
 Date: 2026-12-13.
 
 Commands:
@@ -22,7 +25,15 @@ Commands:
       setvi-a-list-i, setvi-a-edit-v, setvi-a-edit-i, limits-a-onoff-on,
       limits-a-onoff-off, limits-a-list-maxv, limits-a-edit-maxv,
       scan-v3-owner-5-pdos, scan-v3-full-7-pdos, scan-v3-full-7-pdos-end,
-      scan-scanning, scan-no-answer, scan-not-supported, scan-waiting
+      scan-scanning, scan-no-answer, scan-not-supported, scan-waiting,
+      step 4d: home-h4-cursor-presets, home-h4-cursor-readback,
+      home-h4-readback, home-h4-readback-cl, home-h4-readback-limited,
+      presets-list, presets-na, presets-list-scrolled, presets-actions,
+      presets-actions-save, presets-actions-empty, presets-actions-na,
+      presets-refused-limits, readback-menu-off, readback-menu-checking,
+      readback-menu-result-none, readback-menu-result-full,
+      readback-menu-no-pps, readback-menu-not-supported,
+      readback-menu-no-answer
     out-golden/<id>.pbm for the golden-only frames:
       home-h4-waiting, home-h4-5v-fixed, home-h4-refused (fixed 5 V
       contract), home-h4-refused-pps (PPS 9 V contract), home-h4-pending,
@@ -30,11 +41,18 @@ Commands:
       setvi-a-worst-21v, setvi-a-edit-21v, setvi-a-no-pps,
       setvi-a-limited, limits-a-list-minv, limits-a-list-maxi,
       limits-a-edit-maxi, limits-a-no-pps, and the floor 0 twins (suffix
-      -f0) of the frames with a floor range text.
+      -f0) of the frames with a floor range text;
+      step 4d: home-h4-cursor-presets-f0, home-h4-cursor-readback-f0,
+      home-h4-readback-f0, home-h4-readback-cl-f0,
+      home-h4-readback-cl-limited (CL and L, limits 4.00 / 12.00 / 2.00),
+      presets-list-f4000, presets-na-f4000 (floor 4000: slot 1, 3.30 V,
+      is n/a), presets-actions-fixed (Save value at fixed 5 V),
+      readback-menu-v-only.
       (The 5 home-h4 state frames are also canvas frames in out/; both
       copies are byte-equal.)
   Not golden: the limits-edit-*, limits-off, limits-v2-* and limits-v3-*
-  frames, check-* frames, scan-wrap-example, the H1-H3 home layouts.
+  frames, check-* frames, scan-wrap-example, the H1-H3 home layouts, the
+  home-full-* frames (step 4d part 2, not approved yet).
 
 Format: plain PBM (P1, 128 64, then 64 rows of 128 characters 0 or 1;
 1 = lit pixel).
@@ -44,10 +62,14 @@ follow the target again.
 
 Floors: the frames with no suffix show the floor 4000 range (4.0-11.0V,
 4.0-21.0V); the -f0 twins show the floor 0 range (3.3-11.0V, 3.3-21.0V).
-test_host_panel (floor 0) compares the -f0 frames, test_host_panel_floor4000
-the floor 4000 frames; both compare the frames with no floor text (the
-limits are 4.00 V and up, the Limits reference line has no floor, the scan
-and status frames have no range).
+The Presets list frames are the other way round: presets-list and
+presets-na are floor 0 frames (3.30 V is not n/a); the -f4000 twins are
+the floor 4000 frames. test_host_panel (floor 0) compares the floor 0
+frames, test_host_panel_floor4000 the floor 4000 frames; both compare the
+frames with no floor text (the limits are 4.00 V and up, the Limits
+reference line has no floor, the scan, status, Presets action and
+Readback frames have no range, slot 1 does not show in
+presets-list-scrolled).
 
 Rule: never edit a .pbm by hand. A golden file changes only after an
 owner-approved canvas change; then run render.c again, copy the frames

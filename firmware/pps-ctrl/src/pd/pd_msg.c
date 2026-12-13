@@ -122,3 +122,18 @@ void prl_tx_done( pd_prl_t *p )
 {
 	p->txId = (uint8_t)( ( p->txId + 1u ) & PD_MSGID_MASK );
 }
+
+bool pd_pps_status_decode( uint16_t hdr, uint8_t nobj, const uint32_t *obj, pd_pps_status_t *st )
+{
+	if ( !PD_HDR_EXT( hdr ) || PD_HDR_TYPE( hdr ) != PD_EXT_PPS_STATUS || nobj < 2u )
+		return false;
+	uint16_t eh = (uint16_t)( obj[0] & 0xFFFFu );
+	// Chunked (bit 15) = 1, Chunk Number (bits 14-11) = 0, Request Chunk
+	// (bit 10) = 0, Data Size (bits 8-0) = 4 (PD32 Table 6.50).
+	if ( ( eh & 0xFDFFu ) != 0x8004u )
+		return false;
+	st->vRaw = (uint16_t)( obj[0] >> 16 );
+	st->iRaw = (uint8_t)obj[1];
+	st->flags = (uint8_t)( obj[1] >> 8 );
+	return true;
+}

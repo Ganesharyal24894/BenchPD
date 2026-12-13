@@ -99,11 +99,13 @@ int main( void )
 	phy_init();
 	pe_init( &s_pe );
 	ctl_init( &s_pe, resetFlags );
-	// User limits from the flash record (control panel D40, D41).
+	// Settings from the flash record (control panel D40, D41, D50): the
+	// limits go to the policy; the presets and the readback switch stay in
+	// the settings snapshot.
 	settings_init( &flash_port );
-	pps_user_t lim;
-	int limLoad = settings_load( &lim );
-	ctl_load_limits( &lim );
+	settings_t set;
+	int limLoad = settings_load( &set );
+	ctl_load_limits( &set.lim );
 	console_init();
 	uint32_t t0 = phy_now_ms();
 	keys_init( buttons_raw(), t0 ); // keys held at reset: no event
@@ -120,6 +122,8 @@ int main( void )
 		out_puts( "Limits: no saved data, off\r\n" );
 	else if ( limLoad == SET_LOAD_BAD )
 		out_puts( "Limits: saved data not valid, off\r\n" );
+	else if ( limLoad == SET_LOAD_V1 )
+		out_puts( "Settings: v1 record, presets set to the defaults\r\n" );
 	out_puts( "Type help for the commands.\r\n" );
 
 	while ( 1 )
@@ -136,6 +140,7 @@ int main( void )
 			panel_key( &ev, now );
 		panel_step( now );
 		settings_step( now ); // at most one flash step, in a quiet PD time
+		display_set_dim( panel_dim() ); // D57
 		display_poll( panel_gfx(), now ); // one chunk at most, last
 	}
 }

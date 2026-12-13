@@ -1,5 +1,6 @@
 // Text of the control panel lines. See view.h.
 
+#include "app/ctl.h"
 #include "app/view.h"
 #include "pd/pd_msg.h"
 
@@ -164,4 +165,50 @@ void view_pdo( uint32_t pdo, char out[VIEW_MAX + 1] )
 		put_s( &l, "APDO" );
 		break;
 	}
+}
+
+void view_preset( uint16_t mv, uint16_t ma, bool na, char out[VIEW_MAX + 1] )
+{
+	line_t l = begin( out );
+	if ( mv == 0 )
+	{
+		put_s( &l, "--" );
+		return;
+	}
+	put_milli( &l, mv, 2, "V " );
+	put_milli( &l, ma, 2, na ? "A n/a" : "A" );
+}
+
+void view_now( uint16_t mv, uint16_t ma, char out[VIEW_MAX + 1] )
+{
+	line_t l = begin( out );
+	put_s( &l, "now " );
+	put_milli( &l, mv, 2, "V " );
+	put_milli( &l, ma, 2, "A" );
+}
+
+uint8_t view_check( int result, const pd_pps_status_t *st, bool clSeen, char out[3][VIEW_MAX + 1] )
+{
+	static const char *const one[] = { "not checked", "checking...", "no PPS contract", 0, "no answer",
+		"not supported" };
+	line_t l = begin( out[0] );
+	if ( result != CTL_RB_DATA )
+	{
+		put_s( &l, one[result <= CTL_RB_NOT_SUP ? result : 0] );
+		return 1;
+	}
+	// "V: yes   I: no": the V value padded to 6 characters.
+	bool v = st->vRaw != PPS_ST_V_NONE, i = st->iRaw != PPS_ST_I_NONE;
+	put_s( &l, v ? "V: yes   I: " : "V: no    I: " );
+	put_s( &l, i ? "yes" : "no" );
+	line_t c = begin( out[1] );
+	if ( clSeen )
+	{
+		put_s( &c, "CL: yes" );
+		return 2;
+	}
+	put_s( &c, "CL: flag only" );
+	line_t d = begin( out[2] );
+	put_s( &d, "(not confirmed)" );
+	return 3;
 }

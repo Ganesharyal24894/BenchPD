@@ -1,5 +1,7 @@
 // Command line parser. See cmd.h.
 
+#include <stdbool.h>
+
 #include "app/cmd.h"
 
 static char lower( char ch )
@@ -72,6 +74,7 @@ void cmd_parse( const char *line, cmd_t *c )
 	c->kind = CMD_NONE;
 	c->mv = c->ma = 0;
 	c->form = LIM_QUERY;
+	c->slot = 0;
 	c->minMv = c->maxMv = c->maxMa = 0;
 	c->err = 0;
 
@@ -139,6 +142,53 @@ void cmd_parse( const char *line, cmd_t *c )
 		{
 			c->kind = CMD_ERROR;
 			c->err = use;
+		}
+		return;
+	}
+
+	if ( word_is( tok[0], len[0], "preset" ) )
+	{
+		c->kind = CMD_PRESET;
+		c->form = PRE_LIST;
+		if ( n == 1 )
+			return;
+		// Slot 1-10: digits only, no leading zero.
+		int k = 0;
+		bool ok = n == 3 && len[2] <= 2 && tok[2][0] != '0';
+		for ( int i = 0; ok && i < len[2]; i++ )
+		{
+			ok = tok[2][i] >= '0' && tok[2][i] <= '9';
+			k = k * 10 + ( tok[2][i] - '0' );
+		}
+		ok = ok && k >= 1 && k <= 10;
+		if ( ok && word_is( tok[1], len[1], "use" ) )
+			c->form = PRE_USE;
+		else if ( ok && word_is( tok[1], len[1], "save" ) )
+			c->form = PRE_SAVE;
+		else
+		{
+			c->kind = CMD_ERROR;
+			c->err = "use: preset, preset use <1-10> or preset save <1-10>";
+			return;
+		}
+		c->slot = k;
+		return;
+	}
+
+	if ( word_is( tok[0], len[0], "readback" ) )
+	{
+		c->kind = CMD_READBACK;
+		c->form = RBF_QUERY;
+		if ( n == 2 && word_is( tok[1], len[1], "on" ) )
+			c->form = RBF_ON;
+		else if ( n == 2 && word_is( tok[1], len[1], "off" ) )
+			c->form = RBF_OFF;
+		else if ( n == 2 && word_is( tok[1], len[1], "check" ) )
+			c->form = RBF_CHECK;
+		else if ( n != 1 )
+		{
+			c->kind = CMD_ERROR;
+			c->err = "use: readback, readback on, readback off or readback check";
 		}
 		return;
 	}

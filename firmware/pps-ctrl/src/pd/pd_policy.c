@@ -241,6 +241,8 @@ static void to_default( pe_t *pe, uint32_t now )
 	pe->ngActive = false;
 	pe->capsReqDue = false;
 	pe->srcCapDue = false; // the capabilities come again after the reset
+	pe->ppsStDue = false;
+	pe->ppsStResult = PST_NONE;
 	// softResetTried stays: after a Hard Reset with no VBUS cycle (no PD
 	// source), the next SinkWaitCap timeout goes to the Hard Reset count.
 	pe->notBeforeMs = now;
@@ -574,13 +576,54 @@ static void handle_msg( pe_t *pe, const pd_msg_t *m, uint32_t now )
 			protocol_error( pe, h ); // as in PE_WAIT_ACCEPT
 		return;
 
+	case PE_WAIT_PPS_ST:
+		// PE_SNK_Get_PPS_Status (PD32 9.2.11.3.1, control panel D54).
+		if ( ext && type == PD_EXT_PPS_STATUS )
+		{
+			pe->c.ppsStRx++;
+			pd_pps_status_t st;
+			if ( pd_pps_status_decode( h, m->nobj, m->obj, &st ) )
+			{
+				pe->ppsSt = st;
+				pe->ppsStMs = now;
+				pe->ppsStRdo = pe->active.rdo;
+				pe->ppsStResult = PST_DATA;
+				pe->ppsStHave = true;
+				if ( PPS_ST_OMF( st.flags ) )
+					pe->ppsStClSeen = true;
+			}
+			else
+			{
+				pe->ppsStResult = PST_NOT_SUP; // a chunk that this sink cannot use
+				pe->c.protocolErr++;
+			}
+			ready_again( pe, now );
+		}
+		else if ( ctrl && ( type == PD_CTRL_NOT_SUPPORTED || type == PD_CTRL_REJECT ) )
+		{
+			pe->c.ppsStNotSup++;
+			pe->ppsStResult = PST_NOT_SUP;
+			ready_again( pe, now );
+		}
+		else
+			protocol_error( pe, h ); // as in PE_WAIT_SRC_CAP
+		return;
+
 	default: // PE_WAIT_CAPS, PE_READY, PE_DISCONNECTED
 		break;
 	}
 
 	if ( ext )
 	{
-		// No extended message is supported (PD32 Table 7.1).
+		// A PPS_Status after the timeout is an unexpected message
+		// (PD32 Table 7.1): Soft_Reset.
+		if ( pe->state == PE_READY && type == PD_EXT_PPS_STATUS )
+		{
+			pe->c.ppsStLate++;
+			protocol_error( pe, h );
+			return;
+		}
+		// No other extended message is supported (PD32 Table 7.1).
 		if ( pe->state == PE_READY )
 			send_not_supported( pe );
 		return;
@@ -664,8 +707,26 @@ static void send_get_src_cap( pe_t *pe )
 	enter( pe, PE_WAIT_SRC_CAP, phy_now_ms() );
 }
 
+// Get_PPS_Status (PD32 9.2.11.3.1, control panel D54). A discarded send
+// stays due.
+static void send_get_pps_status( pe_t *pe )
+{
+	int r = phy_tx( PD_CTRL_GET_PPS_STATUS, 0, 0, pe->rev );
+	if ( r == PHY_TX_DISCARDED )
+		return; // the incoming message goes first
+	pe->ppsStDue = false;
+	pe->c.ppsStTx++;
+	if ( r == PHY_TX_FAIL )
+	{
+		pe->c.txFail++;
+		soft_reset_tx( pe, "no GoodCRC for Get_PPS_Status" ); // PD32 9.2.5.2
+		return;
+	}
+	enter( pe, PE_WAIT_PPS_ST, phy_now_ms() );
+}
+
 // DPM actions in PE_SNK_Ready: user request, retry after Wait, keep-alive,
-// then Get_Source_Cap (scan), in this order.
+// Get_Source_Cap (scan), then Get_PPS_Status, in this order.
 static void ready_actions( pe_t *pe, uint32_t now )
 {
 	if ( (int32_t)( now - pe->notBeforeMs ) < 0 )
@@ -682,8 +743,15 @@ static void ready_actions( pe_t *pe, uint32_t now )
 		c = &pe->active;
 		reason = REQ_KEEPALIVE;
 	}
-	if ( !c && !pe->srcCapDue )
+	if ( !c && !pe->srcCapDue && !pe->ppsStDue )
 		return;
+	if ( !c && !pe->srcCapDue && pe->active.kind != CT_PPS )
+	{
+		// The contract is no longer PPS: drop the check (D54).
+		pe->ppsStDue = false;
+		pe->ppsStResult = PST_NONE;
+		return;
+	}
 
 	// Collision avoidance (PD32 7.2): start a sink AMS only at SinkTxOK.
 	// Revision 2.0 has no collision avoidance.
@@ -707,8 +775,10 @@ static void ready_actions( pe_t *pe, uint32_t now )
 	pe->ngActive = false;
 	if ( c )
 		send_request( pe, c, reason );
-	else
+	else if ( pe->srcCapDue )
 		send_get_src_cap( pe );
+	else
+		send_get_pps_status( pe );
 }
 
 void pe_init( pe_t *pe )
@@ -798,6 +868,15 @@ void pe_step( pe_t *pe, uint32_t now )
 			ready_again( pe, now );
 		}
 		break;
+	case PE_WAIT_PPS_ST:
+		// PD32 9.2.11.3.1: SenderResponseTimer timeout -> PE_SNK_Ready.
+		if ( (uint32_t)( now - pe->stateMs ) > T_SENDER_RESPONSE_MS )
+		{
+			pe->c.ppsStTimeout++;
+			pe->ppsStResult = PST_TIMEOUT;
+			ready_again( pe, now );
+		}
+		break;
 	case PE_WAIT_PS_RDY:
 		if ( (uint32_t)( now - pe->stateMs ) > T_PS_TRANSITION_MS )
 			hard_reset_tx( pe, "no PS_RDY in tPSTransition" ); // PD32 9.2.4.6
@@ -808,6 +887,11 @@ void pe_step( pe_t *pe, uint32_t now )
 	default:
 		break;
 	}
+
+	// A check that a reset ended (Soft_Reset in or out, no GoodCRC) has no
+	// result.
+	if ( pe->ppsStResult == PST_WAIT && !pe->ppsStDue && pe->state != PE_WAIT_PPS_ST )
+		pe->ppsStResult = PST_NONE;
 }
 
 static int can_request( const pe_t *pe )
@@ -819,14 +903,13 @@ static int can_request( const pe_t *pe )
 	return PE_REQ_OK;
 }
 
-int pe_request_pps( pe_t *pe, uint16_t mv, uint16_t ma, pd_sel_t *sel )
+int pe_check_pps( const pe_t *pe, uint16_t mv, uint16_t ma, pd_sel_t *sel )
 {
 	sel->result = SEL_NO_PPS;
 	sel->pos = 0;
 	sel->limit = 0;
-	int r = can_request( pe );
-	if ( r != PE_REQ_OK )
-		return r;
+	if ( pe->npdo == 0 )
+		return PE_REQ_NO_CAPS;
 	if ( pe->rev < PD_REV_30 )
 		return PE_REQ_REV20; // PD32 Table 6.7: APDOs need Revision 3.x
 	// With the user limits on: outside the effective range (the charger
@@ -837,8 +920,20 @@ int pe_request_pps( pe_t *pe, uint16_t mv, uint16_t ma, pd_sel_t *sel )
 		return PE_REQ_REFUSED;
 	}
 	pd_select_apdo( pe->pdo, pe->npdo, mv, ma, sel );
-	if ( sel->result != SEL_OK )
-		return PE_REQ_REFUSED;
+	return sel->result == SEL_OK ? PE_REQ_OK : PE_REQ_REFUSED;
+}
+
+int pe_request_pps( pe_t *pe, uint16_t mv, uint16_t ma, pd_sel_t *sel )
+{
+	sel->result = SEL_NO_PPS;
+	sel->pos = 0;
+	sel->limit = 0;
+	int r = can_request( pe );
+	if ( r != PE_REQ_OK )
+		return r;
+	r = pe_check_pps( pe, mv, ma, sel );
+	if ( r != PE_REQ_OK )
+		return r;
 	pd_contract_t c;
 	contract_pps( &c, sel->pos, mv, ma );
 	if ( pe->active.kind == CT_PPS && pe->active.rdo == c.rdo )
@@ -868,7 +963,7 @@ bool pe_flash_ok( const pe_t *pe, uint32_t now )
 	if ( pe->c.capsRx == 0 )
 		return ( pe->state == PE_WAIT_CAPS || pe->state == PE_DISCONNECTED ) &&
 			(uint32_t)( now - pe->stateMs ) >= 2000u;
-	if ( pe->state != PE_READY || pe->targetPending || pe->srcCapDue || pe->capsReqDue )
+	if ( pe->state != PE_READY || pe->targetPending || pe->srcCapDue || pe->capsReqDue || pe->ppsStDue )
 		return false;
 	if ( (int32_t)( now - pe->notBeforeMs ) < 0 )
 		return false;
@@ -909,6 +1004,22 @@ int pe_request_src_caps( pe_t *pe )
 	return PE_REQ_OK;
 }
 
+int pe_request_pps_status( pe_t *pe )
+{
+	int r = can_request( pe );
+	if ( r != PE_REQ_OK )
+		return r;
+	if ( pe->targetPending || pe->srcCapDue || pe->capsReqDue || pe->ppsStDue )
+		return PE_REQ_BUSY;
+	if ( pe->rev < PD_REV_30 )
+		return PE_REQ_REV20;
+	if ( pe->active.kind != CT_PPS )
+		return PE_REQ_NOT_PPS;
+	pe->ppsStDue = true;
+	pe->ppsStResult = PST_WAIT;
+	return PE_REQ_OK;
+}
+
 const char *pe_state_name( uint8_t state )
 {
 	switch ( state )
@@ -920,6 +1031,7 @@ const char *pe_state_name( uint8_t state )
 	case PE_READY: return "READY";
 	case PE_WAIT_SR_ACCEPT: return "WAIT_SOFT_RESET_ACCEPT";
 	case PE_WAIT_SRC_CAP: return "WAIT_SOURCE_CAP";
+	case PE_WAIT_PPS_ST: return "WAIT_PPS_STATUS";
 	default: return "UNKNOWN";
 	}
 }

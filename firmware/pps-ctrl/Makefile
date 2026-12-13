@@ -53,8 +53,9 @@ XPACK := $(HOME)/toolchains/xpack-riscv-none-elf-gcc-15.2.0-1
 PREFIX := $(XPACK)/bin/riscv-none-elf
 NEWLIB := $(XPACK)/riscv-none-elf/include
 
-# Image limit (task brief): 32 KB.
-CODE_LIMIT := 32768
+# Image limit: 40 KB (control panel D61, owner 2026-12-14; was 32 KB). The
+# settings pages from 0x0800F600 stay above it (check below).
+CODE_LIMIT := 40960
 
 FW_VERSION := 0.1.1
 BUILD_DATE := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)

@@ -117,8 +117,48 @@ static void test_rdo( void )
 	CHECK( ( s & 0x3FF00000u ) == 0 ); // all flags 0
 }
 
+// ---------------------------------------------------------------- PPS_Status
+
+// D54: the PPSSDB in the 2 data objects of a chunked Extended Message.
+static void test_pps_status( void )
+{
+	CHECK( PD_CTRL_GET_PPS_STATUS == 0x14u ); // PD32 Table 6.4: 10100b
+	CHECK( PD_EXT_PPS_STATUS == 0x0Cu );      // PD32 Table 6.53: 01100b
+
+	// Bench reply (results.md, Get_PPS_Status probe): header 0xadac,
+	// obj0 0xffff8004, obj1 0x000000ff: V FFFFh, I FFh, flags 00.
+	pd_pps_status_t st;
+	uint32_t bench[2] = { 0xffff8004u, 0x000000ffu };
+	CHECK( pd_pps_status_decode( 0xadacu, 2, bench, &st ) );
+	CHECK( st.vRaw == PPS_ST_V_NONE && st.iRaw == PPS_ST_I_NONE && st.flags == 0 );
+	CHECK( !PPS_ST_OMF( st.flags ) );
+
+	// Valid data: 8.94 V (447 x 20 mV = 0x01BF), 1.30 A (26 x 50 mA =
+	// 0x1A), flags OMF 1 + PTF 01b (0x0A). Pad bytes 0x5A5A are ignored.
+	uint32_t ok[2] = { 0x01bf8004u, 0x5a5a0a1au };
+	CHECK( pd_pps_status_decode( 0xadacu, 2, ok, &st ) );
+	CHECK( st.vRaw == 447u && st.iRaw == 26u && st.flags == 0x0Au );
+	CHECK( PPS_ST_OMF( st.flags ) );
+	CHECK( st.vRaw * 20u == 8940u && st.iRaw * 50u == 1300u );
+
+	// Not valid: Data Size not 4, Chunked 0, Chunk Number 1, Request
+	// Chunk 1, not extended, other type, one object only.
+	uint32_t bad[2] = { 0x01bf8005u, 0x00000a1au };
+	CHECK( !pd_pps_status_decode( 0xadacu, 2, bad, &st ) );
+	bad[0] = 0x01bf0004u; // Chunked 0
+	CHECK( !pd_pps_status_decode( 0xadacu, 2, bad, &st ) );
+	bad[0] = 0x01bf8804u; // Chunk Number 1
+	CHECK( !pd_pps_status_decode( 0xadacu, 2, bad, &st ) );
+	bad[0] = 0x01bf8404u; // Request Chunk 1
+	CHECK( !pd_pps_status_decode( 0xadacu, 2, bad, &st ) );
+	CHECK( !pd_pps_status_decode( 0x2dacu, 2, ok, &st ) );  // Extended 0
+	CHECK( !pd_pps_status_decode( 0xadadu, 2, ok, &st ) );  // type 0x0D
+	CHECK( !pd_pps_status_decode( 0x9dacu, 1, ok, &st ) );  // NDO 1
+}
+
 int main( void )
 {
+	test_pps_status();
 	test_header();
 	test_prl();
 	test_pdo();

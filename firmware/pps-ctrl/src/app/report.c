@@ -126,6 +126,15 @@ void report_status( void )
 	out_milli( u->maxMv, " max_a=" );
 	out_milli( u->maxMa, "" );
 	out_printf( " flash=%s\r\n", settings_state_name() );
+	// Readback (D59): the support from the last PPS_Status of this boot.
+	const char *v = "-", *i = "-", *cl = "-";
+	if ( pe->ppsStHave )
+	{
+		v = pe->ppsSt.vRaw != PPS_ST_V_NONE ? "yes" : "no";
+		i = pe->ppsSt.iRaw != PPS_ST_I_NONE ? "yes" : "no";
+		cl = pe->ppsStClSeen ? "yes" : "unconfirmed";
+	}
+	out_printf( "READBACK show=%s v=%s i=%s cl=%s\r\n", ctl_readback_show() ? "on" : "off", v, i, cl );
 	out_printf( "COUNT accept=%u reject=%u wait=%u ps_rdy=%u requests=%u keepalive=%u\r\n",
 		(unsigned)c->accept, (unsigned)c->reject, (unsigned)c->wait, (unsigned)c->psRdy, (unsigned)c->requests,
 		(unsigned)c->keepAlive );
@@ -140,5 +149,7 @@ void report_status( void )
 		(unsigned)ps.crcErrs, (unsigned)ps.lenErrs );
 	out_printf( "COUNT overrun=%u tx_timeout=%u buf_err=%u out_dropped=%u\r\n", (unsigned)ps.overruns,
 		(unsigned)ps.txTimeouts, (unsigned)ps.bufErrs, (unsigned)out_dropped() );
+	out_printf( "COUNT pps_status tx=%u rx=%u timeout=%u not_sup=%u late=%u\r\n", (unsigned)c->ppsStTx,
+		(unsigned)c->ppsStRx, (unsigned)c->ppsStTimeout, (unsigned)c->ppsStNotSup, (unsigned)c->ppsStLate );
 	out_puts( "NOTE Hard Reset counts start at 0 after each restart (VBUS goes to 0 V).\r\n" );
 }

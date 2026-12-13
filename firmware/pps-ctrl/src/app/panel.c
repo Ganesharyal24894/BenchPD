@@ -16,9 +16,19 @@
 //   centred status text. While the screen is open it scans again 3 s
 //   after each answer or time-out (owner); a later scan updates the list
 //   in place and a failed later scan keeps the last list.
-// Keys: home: short fwd/back = next/previous item (wrap), long fwd =
-// open. Lists: short fwd/back = next/previous row (wrap). KEY_BOTH does
-// nothing.
+// - Presets (canvas version 1797184179-5a20; its new text frames wait for
+//   the owner's final OK; D51-D53): a list of 10
+//   slots (the focused row 18 px with a 2x V, 5 rows, a scroll bar), then
+//   an action list (Use, Save) with the slot text and the value that Save
+//   stores, or a refusal text.
+// - Readback (D54-D56): "Show on home" and "Check", then the result of
+//   the last check. On home, with "Show on home" on, a check each 1 s and
+//   the measured V and I with an M (or CL) tag when the charger gives them.
+// - Dim (D57): panel_dim() after 60 s with no key activity; the first
+//   press while dimmed only wakes.
+// Keys (D49 for the lists, owner for the home menu): home: short fwd/back
+// = next/previous item (wrap), long fwd = open. Lists: short fwd/back = previous/next row (up/down, wrap). Edit
+// mode: short fwd/back = one step up/down. KEY_BOTH does nothing.
 //
 // Redraw (D28): the panel builds a screen model on each pass. Only when
 // the model changes, it draws the full screen into a back buffer, then
@@ -38,6 +48,9 @@
 #define SCR_SETVI  1
 #define SCR_SCAN   2
 #define SCR_LIMITS 3
+#define SCR_PRESETS 4
+#define SCR_PRE_ACT 5
+#define SCR_READBACK 6
 
 #define SCAN_ASK     0 // ctl_scan() not accepted yet (BUSY: try again)
 #define SCAN_WAIT    1 // accepted: show srcCapResult
@@ -64,6 +77,14 @@
 #define SCAN_TX   6  // x of the list text
 #define THUMB_MIN 6  // scroll bar thumb, lowest height
 #define LIM_ROWS  4  // Limits: switch, min V, max V, max I
+#define PRE_ROWS  5  // Presets list: rows that show (1 focused + 4)
+#define PRE_TRACK 48 // Presets scroll bar track, from y 11
+
+// Preset refusal texts (D52), one table as s_msgText.
+static const char *const s_preText[] = { "", "slot is empty", "outside user limits", "charger cannot do it",
+	"charger has no PPS", "no charger yet" };
+#define PRE_TEXT_MS 3000u // a refusal text shows this long (or to the next key event)
+#define RB_POLL_MS  1000u // home poll: 1 s after the end of the last check (D56)
 
 // A PDO row never wraps: a list row holds 19 characters, (124 - 6) / 6
 // (D30).
@@ -79,6 +100,8 @@ static const char *const s_msgText[] = { "", "scanning", "no answer", "not suppo
 static void scan_open( uint32_t now );
 static void setvi_open( uint32_t now );
 static void limits_open( uint32_t now );
+static void presets_open( uint32_t now );
+static void readback_open( uint32_t now );
 
 typedef struct
 {
@@ -96,6 +119,8 @@ static const menu_item_t s_menu[] = {
 	{ "Scan charger", scan_open },
 	{ "Set V/I", setvi_open },
 	{ "Limits", limits_open },
+	{ "Presets", presets_open },
+	{ "Readback", readback_open },
 #ifdef PANEL_TEST_ITEM
 	{ "Test item", panel_test_open },
 #endif
@@ -110,6 +135,11 @@ typedef struct
 	uint8_t focus;  // Set V/I, Limits, scan list: focused row
 	uint8_t edit;   // Set V/I, Limits: edit mode
 	uint8_t tag;    // home: L tag
+	uint8_t mtag;   // home: 0, 1 = M (measured), 2 = CL (D56)
+	uint8_t slot;   // Presets action list: slot
+	uint8_t show;   // Readback: "Show on home" on
+	uint8_t nres;   // Readback: result lines
+	uint16_t na;    // Presets list: n/a flag of each slot (bit k)
 	uint8_t msg;    // scan: status text (0: the list shows)
 	uint8_t nrow;   // scan: list rows
 	uint8_t first;  // scan: first row that shows
@@ -123,6 +153,10 @@ typedef struct
 	char r2[VIEW_MAX + 1];
 	char line[VIEW_MAX + 1]; // Set V/I range line, Limits reference line
 	uint32_t pdo[PD_MAX_OBJ]; // scan: the rows
+	preset_t pre[PRESET_N];   // Presets list: the slots
+	char info[VIEW_MAX + 1];  // Presets action list: slot text
+	char bottom[24];          // Presets action list: "now ..." or a refusal text
+	char res[3][VIEW_MAX + 1]; // Readback: result lines
 } model_t;
 
 static gfx_t s_front; // what the display shows
@@ -157,6 +191,27 @@ static bool s_scanWait;    // our Get_Source_Cap is open (SCR_WAIT)
 static uint8_t s_scanLast; // SCR_* of the last scan of this open that ended
 static bool s_haveList;    // a scan of this open gave capabilities
 static uint32_t s_scanEndMs; // time when the last scan ended
+
+static uint8_t s_pFirst;     // Presets list: first slot that shows
+static uint8_t s_slot;       // Presets action list: slot
+static uint8_t s_aFocus;     // Presets action list: 0 = Use, 1 = Save
+static uint8_t s_preMsg;     // refusal text (s_preText index), 0: none
+static uint32_t s_preMsgMs;  // time of that text
+static bool s_usePending;    // a Use is not accepted yet (BUSY)
+static uint8_t s_useSlot;
+
+static bool s_rbAsk;         // a check from the Readback screen is due (BUSY: again)
+static bool s_rbAbsent;      // the support is known to be absent: no home poll
+static uint8_t s_rbTimeouts; // timeouts in a row
+static int s_rbPrev;         // ctl_readback_result() in the last pass
+static uint32_t s_rbEndMs;   // end of the last check
+static uint32_t s_rbCaps;    // capsRx: new capabilities restart the poll
+
+static uint32_t s_actMs;     // last key activity or wake event (D57)
+static bool s_dim;
+static uint32_t s_hrSeen;    // hardResetRx + hardResetTx seen
+static uint32_t s_rejSeen;   // reject count seen
+static int s_resSeen;        // s_lastResult seen
 
 // ------------------------------------------------------------ set point
 
@@ -400,6 +455,110 @@ static void limits_open( uint32_t now )
 	list_open( SCR_LIMITS );
 }
 
+static void presets_open( uint32_t now )
+{
+	(void)now;
+	s_screen = SCR_PRESETS;
+	s_focus = 0;
+	s_pFirst = 0;
+}
+
+static void readback_open( uint32_t now )
+{
+	(void)now;
+	s_screen = SCR_READBACK;
+	s_focus = 0;
+}
+
+// Presets list scroll (D51, as D45): the focused slot always shows.
+static void pre_scroll( void )
+{
+	if ( s_focus > s_pFirst + PRE_ROWS - 1u )
+		s_pFirst = (uint8_t)( s_focus - ( PRE_ROWS - 1u ) );
+	if ( s_focus < s_pFirst )
+		s_pFirst = s_focus;
+}
+
+// The refusal text of a preset recall (D52).
+static uint8_t pre_text( const ctl_set_t *r )
+{
+	switch ( r->result )
+	{
+	case CTL_PRESET_EMPTY: return 1;
+	case PE_REQ_NO_CAPS: return 5;
+	case PE_REQ_REV20: return 4;
+	default: break;
+	}
+	if ( r->sel.result == SEL_LIMIT )
+		return 2;
+	return r->sel.result == SEL_NO_PPS ? 4 : 3;
+}
+
+// Use (D51, D52): accepted -> home; BUSY -> again in the next pass; a
+// refusal shows on the action list.
+static void use_step( uint32_t now )
+{
+	if ( !s_usePending )
+		return;
+	ctl_set_t r;
+	int res = ctl_preset_use( s_useSlot, &r );
+	if ( res == PE_REQ_BUSY )
+		return;
+	s_usePending = false;
+	if ( s_screen != SCR_PRE_ACT )
+		return;
+	if ( res == PE_REQ_OK || res == PE_REQ_SAME )
+		s_screen = SCR_HOME;
+	else
+	{
+		s_preMsg = pre_text( &r );
+		s_preMsgMs = now;
+	}
+}
+
+// Readback (D54, D56): the end of each check, the check from the Readback
+// screen, the home poll.
+static void rb_step( uint32_t now )
+{
+	const pe_t *pe = ctl_pe();
+	int res = ctl_readback_result();
+	if ( pe->c.capsRx != s_rbCaps )
+	{
+		s_rbCaps = pe->c.capsRx; // new capabilities: poll again
+		s_rbAbsent = false;
+		s_rbTimeouts = 0;
+	}
+	if ( s_rbPrev == CTL_RB_CHECKING && res != CTL_RB_CHECKING )
+	{
+		s_rbEndMs = now;
+		s_rbTimeouts = res == CTL_RB_TIMEOUT ? (uint8_t)( s_rbTimeouts + 1u ) : 0u;
+		if ( res == CTL_RB_NOT_SUP || s_rbTimeouts >= 3u ||
+			( res == CTL_RB_DATA && pe->ppsSt.vRaw == PPS_ST_V_NONE && pe->ppsSt.iRaw == PPS_ST_I_NONE ) )
+			s_rbAbsent = true;
+	}
+	if ( s_rbAsk )
+	{
+		if ( ctl_readback_check() != PE_REQ_BUSY )
+			s_rbAsk = false;
+		res = ctl_readback_result();
+	}
+	else if ( s_screen == SCR_HOME && ctl_readback_show() && pe->active.kind == CT_PPS && !s_rbAbsent &&
+		res != CTL_RB_CHECKING && (uint32_t)( now - s_rbEndMs ) >= RB_POLL_MS )
+	{
+		(void)ctl_readback_check(); // BUSY: again in the next pass
+		res = ctl_readback_result();
+	}
+	s_rbPrev = res;
+}
+
+// A manual check (Readback screen): the home poll may start again.
+static void rb_ask( void )
+{
+	s_rbAsk = true;
+	s_rbAbsent = false;
+	s_rbTimeouts = 0;
+}
+
 // Scan status: 0 when the list shows, else MSG_*. After the first list
 // the list stays during later scans and after a failed later scan.
 static uint8_t scan_msg( void )
@@ -449,6 +608,8 @@ static void scan_clamp( uint8_t n )
 }
 
 // Next or previous row of n, with wrap (D32, D45).
+// D49: short fwd = previous (up), short back = next (down).
+#define LIST_DIR( k ) ( ( k ) == KEY_FWD ? -1 : 1 )
 static uint8_t wrap_step( uint8_t row, uint8_t n, int dir )
 {
 	return (uint8_t)( dir > 0 ? ( row + 1u ) % n : ( row + n - 1u ) % n );
@@ -456,10 +617,9 @@ static uint8_t wrap_step( uint8_t row, uint8_t n, int dir )
 
 static void key_menu( const key_ev_t *ev, uint32_t now )
 {
-	if ( ev->key == KEY_FWD && ev->kind == KEV_SHORT )
-		s_cursor = wrap_step( s_cursor, (uint8_t)MENU_N, 1 );
-	else if ( ev->key == KEY_BACK && ev->kind == KEV_SHORT )
-		s_cursor = wrap_step( s_cursor, (uint8_t)MENU_N, -1 );
+	// Home menu (owner): short fwd = next item, short back = previous.
+	if ( ev->kind == KEV_SHORT && ev->key != KEY_BOTH )
+		s_cursor = wrap_step( s_cursor, (uint8_t)MENU_N, -LIST_DIR( ev->key ) );
 	else if ( ev->key == KEY_FWD && ev->kind == KEV_LONG )
 		s_menu[s_cursor].open( now );
 }
@@ -513,8 +673,6 @@ static void edit_save( void )
 // Set V/I (2 rows) and Limits (4 rows), navigation model A (D32).
 static void key_list( const key_ev_t *ev, uint32_t now )
 {
-	if ( ev->key == KEY_BOTH || s_drop )
-		return;
 	uint8_t rows = s_screen == SCR_SETVI ? 2u : LIM_ROWS;
 	int dir = ev->key == KEY_FWD ? 1 : -1;
 	if ( s_edit )
@@ -529,7 +687,7 @@ static void key_list( const key_ev_t *ev, uint32_t now )
 		return;
 	}
 	if ( ev->kind == KEV_SHORT )
-		s_focus = wrap_step( s_focus, rows, dir );
+		s_focus = wrap_step( s_focus, rows, LIST_DIR( ev->key ) );
 	else if ( ev->kind == KEV_LONG && ev->key == KEY_BACK )
 	{
 		// Leaving Limits after a failed flash write: try the save again.
@@ -551,6 +709,80 @@ static void key_list( const key_ev_t *ev, uint32_t now )
 	}
 }
 
+// Presets list (D51): short = previous/next slot, hold fwd = action list,
+// hold back = home.
+static void key_presets( const key_ev_t *ev )
+{
+	if ( ev->kind == KEV_SHORT )
+	{
+		s_focus = wrap_step( s_focus, PRESET_N, LIST_DIR( ev->key ) );
+		pre_scroll();
+	}
+	else if ( ev->kind == KEV_LONG && ev->key == KEY_BACK )
+		s_screen = SCR_HOME;
+	else if ( ev->kind == KEV_LONG )
+	{
+		s_screen = SCR_PRE_ACT;
+		s_slot = s_focus;
+		s_aFocus = 0; // opens on Use
+		s_preMsg = 0;
+	}
+}
+
+// Presets action list (D51): short = Use / Save, hold fwd = run it, hold
+// back = the list on the same slot.
+static void key_pre_act( const key_ev_t *ev, uint32_t now )
+{
+	if ( s_preMsg )
+	{
+		// A key event only ends a refusal text; the rest of that press
+		// does nothing (as the first-press wake, D57).
+		s_preMsg = 0;
+		s_drop = true;
+		return;
+	}
+	if ( ev->kind == KEV_SHORT )
+		s_aFocus = wrap_step( s_aFocus, 2, LIST_DIR( ev->key ) );
+	else if ( ev->kind == KEV_LONG && ev->key == KEY_BACK )
+	{
+		s_screen = SCR_PRESETS;
+		s_focus = s_slot;
+		pre_scroll();
+	}
+	else if ( ev->kind == KEV_LONG && s_aFocus == 0 )
+	{
+		s_usePending = true;
+		s_useSlot = s_slot;
+		use_step( now );
+	}
+	else if ( ev->kind == KEV_LONG )
+	{
+		(void)ctl_preset_save( s_slot );
+		s_screen = SCR_PRESETS;
+		s_focus = s_slot;
+		pre_scroll();
+	}
+}
+
+// Readback menu (D56): short = row, hold fwd on row 1 = the switch (on
+// also starts a check), on row 2 = one check; hold back = home.
+static void key_readback( const key_ev_t *ev )
+{
+	if ( ev->kind == KEV_SHORT )
+		s_focus = wrap_step( s_focus, 2, LIST_DIR( ev->key ) );
+	else if ( ev->kind == KEV_LONG && ev->key == KEY_BACK )
+		s_screen = SCR_HOME;
+	else if ( ev->kind == KEV_LONG && s_focus == 0 )
+	{
+		bool on = !ctl_readback_show();
+		ctl_set_readback_show( on );
+		if ( on )
+			rb_ask();
+	}
+	else if ( ev->kind == KEV_LONG )
+		rb_ask();
+}
+
 static void key_scan( const key_ev_t *ev )
 {
 	if ( ev->key == KEY_BACK && ev->kind == KEV_LONG )
@@ -558,19 +790,39 @@ static void key_scan( const key_ev_t *ev )
 		s_screen = SCR_HOME;
 		return;
 	}
-	if ( ev->kind != KEV_SHORT || ev->key == KEY_BOTH )
+	if ( ev->kind != KEV_SHORT )
 		return; // a repeat or a long fwd does nothing here
 	uint8_t n = scan_rows();
 	if ( n == 0 )
 		return;
-	s_focus = wrap_step( s_focus, n, ev->key == KEY_FWD ? 1 : -1 );
+	s_focus = wrap_step( s_focus, n, LIST_DIR( ev->key ) );
 	scan_clamp( n );
 }
 
 void panel_key( const key_ev_t *ev, uint32_t now )
 {
+	s_actMs = now; // key activity (D57)
+	if ( s_dim )
+	{
+		// The first press while dimmed only wakes (D57).
+		s_dim = false;
+		s_drop = true;
+		return;
+	}
+	// Both keys do nothing; drop the rest of a hold (D32) or of a wake press.
+	if ( ev->key == KEY_BOTH || s_drop )
+		return;
 	switch ( s_screen )
 	{
+	case SCR_PRESETS:
+		key_presets( ev );
+		break;
+	case SCR_PRE_ACT:
+		key_pre_act( ev, now );
+		break;
+	case SCR_READBACK:
+		key_readback( ev );
+		break;
 	case SCR_SETVI:
 	case SCR_LIMITS:
 		key_list( ev, now );
@@ -606,6 +858,20 @@ static void heading( gfx_t *g, const char *t )
 	gfx_text( g, centre_ink( t ), 1, t, false );
 }
 
+// Ink width of a 5x7 text: the last character cell has 1 blank column.
+static uint8_t ink_w( const char *t )
+{
+	return (uint8_t)( gfx_text_w( t ) - 1u );
+}
+
+// Home tag (render.c tag()): rounded inverted box, 9 px high, dark text 1
+// px below the top, centred on its ink.
+static void tag( gfx_t *g, uint8_t x, uint8_t y, uint8_t w, const char *t )
+{
+	gfx_fill_round( g, x, y, w, 9 );
+	gfx_text( g, (uint8_t)( x + ( w - ink_w( t ) ) / 2u ), (uint8_t)( y + 1u ), t, false );
+}
+
 static void draw_home( gfx_t *g, const model_t *m )
 {
 	char v[VIEW_MAX + 1], i[VIEW_MAX + 1];
@@ -631,12 +897,129 @@ static void draw_home( gfx_t *g, const model_t *m )
 	row[n++] = '>';
 	row[n] = 0;
 	gfx_text( g, centre_adv( row ), MENU_Y, row, true );
-	if ( m->tag )
+	// M or CL (D56) in the top slot beside I; the L tag then goes to the
+	// bottom slot. Alone, the L tag (D39) is 9 x 11 at x 61-69, y 32-42.
+	if ( m->mtag == 2u )
+		tag( g, 58, 28, 15, "CL" );
+	else if ( m->mtag )
+		tag( g, 61, 28, 9, "M" );
+	if ( m->tag && m->mtag )
+		tag( g, 61, 38, 9, "L" );
+	else if ( m->tag )
 	{
-		// L tag (D39): 9 x 11 at x 61-69, y 32-42.
 		gfx_fill_round( g, 61, 32, 9, 11 );
 		gfx_text( g, 63, 34, "L", false );
 	}
+}
+
+// Presets list (render.c presets_list()).
+static void draw_presets( gfx_t *g, const model_t *m )
+{
+	heading( g, "Presets" );
+	uint8_t y = 11, vis = 0;
+	for ( uint8_t k = m->first; k < PRESET_N; k++ )
+	{
+		char no[4], v[VIEW_MAX + 1], i[VIEW_MAX + 1];
+		no[0] = k + 1u >= 10u ? '1' : (char)( '1' + k );
+		no[1] = k + 1u >= 10u ? '0' : 0;
+		no[2] = 0;
+		const preset_t *p = &m->pre[k];
+		if ( p->mv )
+			view_volts( p->mv, v );
+		else
+			strcpy( v, "--" );
+		view_amps( p->ma, i );
+		bool na = ( m->na >> k ) & 1u;
+		uint8_t h = k == m->focus ? 18u : 8u;
+		if ( y + h - 1u > GFX_H - 1u )
+			break;
+		uint8_t nx = (uint8_t)( 16u - ink_w( no ) + 1u );
+		if ( k == m->focus )
+		{
+			gfx_pointer( g, 0, (uint8_t)( y + 8u ) );
+			gfx_text( g, nx, (uint8_t)( y + 5u ), no, true );
+			gfx_text2( g, 20, (uint8_t)( y + 2u ), v, true );
+			if ( p->mv )
+				gfx_text( g, 93, (uint8_t)( y + 2u ), i, true );
+			if ( na )
+				gfx_text( g, 93, (uint8_t)( y + 10u ), "n/a", true );
+			y = (uint8_t)( y + 19u );
+		}
+		else
+		{
+			gfx_text( g, nx, y, no, true );
+			gfx_text( g, (uint8_t)( 59u - ink_w( v ) + 1u ), y, v, true );
+			if ( p->mv )
+				gfx_text( g, 66, y, i, true );
+			if ( na )
+				gfx_text( g, 102, y, "n/a", true );
+			y = (uint8_t)( y + 8u );
+		}
+		vis++;
+	}
+	for ( uint8_t t = 0; t < PRE_TRACK; t += 2u )
+		gfx_fill( g, 126, (uint8_t)( 11u + t ), 1, 1, true );
+	uint8_t th = (uint8_t)( PRE_TRACK * vis / PRESET_N );
+	if ( th < THUMB_MIN )
+		th = THUMB_MIN;
+	uint8_t ty = (uint8_t)( 11u + ( PRE_TRACK - th ) * m->first / ( PRESET_N - vis ) );
+	gfx_fill( g, 125, ty, 3, th, true );
+}
+
+// Two rows from y with the focused row 18 px at 2x (render.c
+// presets_actions() and readback_menu() "Check"); return the next y.
+static uint8_t act_row( gfx_t *g, uint8_t y, const char *t, bool focus, uint8_t gap )
+{
+	if ( focus )
+	{
+		gfx_pointer( g, 0, (uint8_t)( y + 8u ) );
+		gfx_text2( g, 6, (uint8_t)( y + 2u ), t, true );
+		return (uint8_t)( y + 19u );
+	}
+	gfx_text( g, 6, y, t, true );
+	return (uint8_t)( y + gap );
+}
+
+// Presets action list (render.c presets_actions()).
+static void draw_pre_act( gfx_t *g, const model_t *m )
+{
+	char head[12] = "Preset ";
+	head[7] = m->slot + 1u >= 10u ? '1' : (char)( '1' + m->slot );
+	head[8] = m->slot + 1u >= 10u ? '0' : 0;
+	head[9] = 0;
+	heading( g, head );
+	gfx_text( g, centre_ink( m->info ), 12, m->info, true );
+	uint8_t y = act_row( g, 22, "Use", m->focus == 0, 8 );
+	(void)act_row( g, y, "Save", m->focus == 1, 8 );
+	gfx_text( g, centre_ink( m->bottom ), 55, m->bottom, true );
+}
+
+// Readback menu (render.c readback_menu()).
+static void draw_readback( gfx_t *g, const model_t *m )
+{
+	heading( g, "Readback" );
+	const char *show = m->show ? "on" : "off";
+	uint8_t y = 11;
+	if ( m->focus == 0 )
+	{
+		gfx_pointer( g, 0, (uint8_t)( y + 8u ) );
+		gfx_text( g, 6, (uint8_t)( y + 5u ), "Show on home", true );
+		uint8_t iw = (uint8_t)( gfx_text2_w( show ) - 2u );
+		gfx_text2( g, (uint8_t)( 124u - iw + 1u ), (uint8_t)( y + 2u ), show, true );
+		y = (uint8_t)( y + 19u );
+	}
+	else
+	{
+		gfx_text( g, 6, y, "Show on home", true );
+		gfx_text( g, (uint8_t)( 124u - ink_w( show ) + 1u ), y, show, true );
+		y = (uint8_t)( y + 8u );
+	}
+	y = act_row( g, y, "Check", m->focus == 1, 9 );
+	// The result lines, centred in the free rows, 9 px pitch.
+	uint8_t block = (uint8_t)( 9u * ( m->nres - 1u ) + 7u );
+	uint8_t ry = (uint8_t)( y + ( GFX_H - y - block ) / 2u );
+	for ( uint8_t k = 0; k < m->nres; k++, ry = (uint8_t)( ry + 9u ) )
+		gfx_text( g, centre_ink( m->res[k] ), ry, m->res[k], true );
 }
 
 static void draw_setvi( gfx_t *g, const model_t *m )
@@ -754,11 +1137,46 @@ static bool limit_tag( void )
 }
 
 // The model of the screen now.
-static void build( model_t *m )
+static void build( model_t *m, uint32_t now )
 {
 	memset( m, 0, sizeof( *m ) ); // padding too: models compare with memcmp()
 	m->screen = s_screen;
 	const pe_t *pe = ctl_pe();
+	if ( s_screen == SCR_PRESETS )
+	{
+		m->focus = s_focus;
+		m->first = s_pFirst;
+		for ( uint8_t k = 0; k < PRESET_N; k++ )
+		{
+			m->pre[k] = *ctl_preset( k );
+			if ( ctl_preset_na( k ) )
+				m->na = (uint16_t)( m->na | ( 1u << k ) );
+		}
+		return;
+	}
+	if ( s_screen == SCR_PRE_ACT )
+	{
+		m->focus = s_aFocus;
+		m->slot = s_slot;
+		const preset_t *p = ctl_preset( s_slot );
+		view_preset( p->mv, p->ma, ctl_preset_na( s_slot ), m->info );
+		if ( s_preMsg )
+			strcpy( m->bottom, s_preText[s_preMsg] );
+		else
+		{
+			uint16_t mv, ma;
+			(void)ctl_save_value( &mv, &ma );
+			view_now( mv, ma, m->bottom );
+		}
+		return;
+	}
+	if ( s_screen == SCR_READBACK )
+	{
+		m->focus = s_focus;
+		m->show = ctl_readback_show();
+		m->nres = view_check( ctl_readback_result(), &pe->ppsSt, pe->ppsStClSeen, m->res );
+		return;
+	}
 	if ( s_screen == SCR_SCAN )
 	{
 		m->msg = scan_msg();
@@ -791,6 +1209,15 @@ static void build( model_t *m )
 	}
 	m->cursor = s_cursor;
 	m->tag = limit_tag();
+	// Measured digits (D56): "Show on home" on and fresh V and I data.
+	uint16_t mmv, mma;
+	bool cl;
+	if ( ctl_readback_show() && ctl_readback_fresh( now, &mmv, &mma, &cl ) )
+	{
+		m->mv = mmv;
+		m->ma = mma;
+		m->mtag = cl ? 2u : 1u;
+	}
 	view_range( &r, m->r1, m->r2 );
 	view_contract( pe, s_lastResult, m->st, m->cv, m->ci );
 }
@@ -799,7 +1226,6 @@ static void build( model_t *m )
 
 void panel_init( uint32_t now )
 {
-	(void)now;
 	gfx_init( &s_front );
 	s_drawnValid = false;
 	s_screen = SCR_HOME;
@@ -812,7 +1238,43 @@ void panel_init( uint32_t now )
 	s_lastResult = PE_REQ_OK;
 	s_scan = SCAN_ASK;
 	s_first = 0;
+	s_pFirst = 0;
+	s_preMsg = 0;
+	s_usePending = false;
+	s_rbAsk = false;
+	s_rbAbsent = false;
+	s_rbTimeouts = 0;
+	s_rbPrev = ctl_readback_result();
+	s_rbEndMs = now - RB_POLL_MS;
+	s_rbCaps = ctl_pe()->c.capsRx;
+	s_actMs = now;
+	s_dim = false;
+	s_hrSeen = ctl_pe()->c.hardResetRx + ctl_pe()->c.hardResetTx;
+	s_rejSeen = ctl_pe()->c.reject;
+	s_resSeen = PE_REQ_OK;
 	follow_target();
+}
+
+// Dim (D57): key activity and the wake events restart the 60 s.
+static void dim_step( uint32_t now, bool down )
+{
+	const pe_t *pe = ctl_pe();
+	if ( down )
+	{
+		if ( s_dim && !s_wasDown )
+			s_drop = true; // the first press while dimmed only wakes
+		s_actMs = now;
+	}
+	uint32_t hr = pe->c.hardResetRx + pe->c.hardResetTx;
+	if ( hr != s_hrSeen || pe->c.reject != s_rejSeen )
+		s_actMs = now;
+	s_hrSeen = hr;
+	s_rejSeen = pe->c.reject;
+	// The home word "REFUSED" (a BUSY retry can give it late).
+	if ( s_lastResult != s_resSeen && s_lastResult != PE_REQ_OK )
+		s_actMs = now;
+	s_resSeen = s_lastResult;
+	s_dim = (uint32_t)( now - s_actMs ) >= PANEL_DIM_MS;
 }
 
 void panel_step( uint32_t now )
@@ -820,6 +1282,7 @@ void panel_step( uint32_t now )
 	// Save timer (D33): it restarts when all keys go up and never ends
 	// while a key is down.
 	bool down = keys_any_down();
+	dim_step( now, down );
 	if ( s_drop && !down )
 		s_drop = false;
 	if ( s_edit )
@@ -833,12 +1296,16 @@ void panel_step( uint32_t now )
 
 	clear_result();
 	commit();
+	use_step( now );
+	if ( s_preMsg && (uint32_t)( now - s_preMsgMs ) >= PRE_TEXT_MS )
+		s_preMsg = 0;
 	if ( s_screen == SCR_SCAN )
 		scan_step( now );
+	rb_step( now );
 	follow_target();
 
 	model_t m;
-	build( &m );
+	build( &m, now );
 	if ( s_drawnValid && memcmp( &m, &s_drawn, sizeof( m ) ) == 0 )
 		return; // no change: no drawing
 	gfx_clear( &s_back ); // 4 bytes at a time
@@ -848,11 +1315,22 @@ void panel_step( uint32_t now )
 		draw_limits( &s_back, &m );
 	else if ( m.screen == SCR_SCAN )
 		draw_scan( &s_back, &m );
+	else if ( m.screen == SCR_PRESETS )
+		draw_presets( &s_back, &m );
+	else if ( m.screen == SCR_PRE_ACT )
+		draw_pre_act( &s_back, &m );
+	else if ( m.screen == SCR_READBACK )
+		draw_readback( &s_back, &m );
 	else
 		draw_home( &s_back, &m );
 	gfx_sync( &s_front, &s_back );
 	s_drawn = m;
 	s_drawnValid = true;
+}
+
+bool panel_dim( void )
+{
+	return s_dim;
 }
 
 gfx_t *panel_gfx( void )

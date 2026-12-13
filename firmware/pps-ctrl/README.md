@@ -35,7 +35,7 @@ make test     # host tests, no board
   `usbd.c`, and no blocking ch32fun print function in the ELF. It reads
   all source folders except `test/`. It also checks the layer include
   rules (see Folders).
-- `main.bin` is at most 32 KB.
+- `main.bin` is at most 40 KB (the settings pages start at 62976).
 
 `make test` builds one host binary per layer (`test/test_host_lib`,
 `test_host_pd_msg`, `test_host_pps_limits`, `test_host_cmd`,
@@ -93,11 +93,13 @@ pull-ups. With no display, the firmware works as before and looks for the
 display again each 2 s.
 
 Keys (a long press is 0.7 s):
-- Home: short fwd or short back = next or previous menu item (Scan
-  charger, Set V/I, Limits). Long fwd = open the item.
-- Lists (Set V/I, Limits, the scan list): short fwd or short back = the
-  pointer to the next or previous row; the pointer wraps at the ends.
-  Long back = home.
+- Home: short fwd = next menu item, short back = previous item (Scan
+  charger, Set V/I, Limits, Presets, Readback); both wrap. Long fwd = open
+  the item.
+- Lists (Set V/I, Limits, the scan list, Presets, the preset actions,
+  Readback): short fwd = the pointer up (previous row), short back = the
+  pointer down (next row); the pointer wraps at the ends. Long back =
+  home (from the preset actions: back to the Presets list).
 - Set V/I and Limits: long fwd on a value = edit it (the value shows in
   a white box). In edit mode, short press = 100 mV or 50 mA up (fwd) or
   down (back); hold = repeat, faster after 2 s. 2 s after the last key
@@ -108,14 +110,37 @@ Keys (a long press is 0.7 s):
   50 mA steps; min V is not above max V). The bottom line shows the
   charger range with no floor and no limits.
 - Scan charger: asks the charger for its PDOs and shows them.
+- Presets: 10 slots (defaults: 3.30 V, 4.20 V, 5.00 V and 12.00 V at
+  1.00 A; slots 5-10 empty). `n/a` marks a slot that the charger or the
+  user limits do not allow now. Long fwd on a slot opens its actions:
+  `Use` requests the slot (the same checks as `set`; no silent change of
+  the values), then home shows the contract; a refusal shows in the bottom
+  line for 3 s. `Save` stores the present set point in the slot (at fixed
+  5 V: 5.00 V / 1.00 A); the bottom line shows that value.
+- Readback: `Show on home` on or off (saved); `Check` asks the charger
+  for its PPS status (Get_PPS_Status) once and shows which values it
+  gives (V, I, the current limit flag CL). With `Show on home` on, home
+  asks once per second and shows the measured V and I with an `M` tag
+  (`CL` when the charger is in current limit) if the charger gives both.
+  Else home shows the set point. A charger that does not give the values
+  is asked only once.
+- Dim: after 60 s with no key activity the display dims. The first press
+  while dimmed only wakes it. A Hard Reset, a Reject from the charger and
+  `REFUSED` on home wake it too.
 
 User limits: when they are on, the board never requests a PPS set point
 outside them (from the panel, the terminal or after new charger
 capabilities). A lowered limit moves the present set point inside at
 once. Fixed 5 V is not limited. If nothing of the charger range is left,
 the board goes to fixed 5 V. Home then shows the cut range and an `L`
-tag. The limits are saved in the last 2 flash pages (0x0800F600 and
-0x0800F700) and loaded at each start; with no saved data they are off.
+tag. The limits, the presets and the `Show on home` switch are saved in
+the last 2 flash pages (0x0800F600 and 0x0800F700, record v2) and loaded
+at each start; with no saved data the limits are off and the presets have
+the defaults. A v1 record of an older image still loads (the limits;
+presets get the defaults); the first change writes v2. Downgrade: an
+older image reads a v2 record as not valid. It loads an older v1 page if
+one is there, else the limits are off; its next save can overwrite the
+presets.
 
 A set point from the terminal (`set`, `5v`) also shows on the display.
 
@@ -190,6 +215,12 @@ command line after you push Enter (`> set 9.00 1.50`).
 | `limit` | User limits and the range now. |
 | `limit on`, `limit off` | Switch the user limits on or off (saved in flash). |
 | `limit <minV> <maxV> <maxA>` | Set the user limits, for example `limit 4.00 12.00 2.00` (the switch stays). min V rounds up to 20 mV, max V and max A round down to 20 mV and 50 mA. |
+| `preset` | The 10 presets (`PRESET 4 12.00V 1.00A n/a`, `PRESET 5 --`) and the flash state. |
+| `preset use <n>` | Request preset n (1-10), with the replies of `set`. |
+| `preset save <n>` | Store the present set point in preset n (at fixed 5 V: 5.00 V / 1.00 A). |
+| `readback` | The `Show on home` switch, the last check result and, with fresh data, `MEASURED <V> <A> CV` (or `CL`). |
+| `readback on`, `readback off` | Switch `Show on home` (saved); `on` also starts a check. |
+| `readback check` | One Get_PPS_Status; a `CHECK ...` line follows when it ends. |
 
 `set` rounds the voltage to 20 mV and the current to 50 mA (nearest step,
 half step up). Then it chooses a PPS APDO that covers both values. If two

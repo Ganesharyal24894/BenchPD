@@ -4,6 +4,7 @@
 #ifndef VIEW_H
 #define VIEW_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "pd/pd_policy.h"
@@ -38,5 +39,16 @@ void view_charger_line( const uint32_t *pdo, uint8_t n, char out[VIEW_MAX + 1] )
 // One Source PDO: "F 9.00V 3.00A", "P3.3-11.0V 2.75A", "V5.0-12.0V 3.00A",
 // "B5.0-12.0V" or "APDO".
 void view_pdo( uint32_t pdo, char out[VIEW_MAX + 1] );
+
+// Preset text (D51): "5.00V 1.00A", with " n/a" when na; "--" for an
+// empty slot (mv 0).
+void view_preset( uint16_t mv, uint16_t ma, bool na, char out[VIEW_MAX + 1] );
+
+// The value that Save stores (D51): "now 9.00V 1.50A".
+void view_now( uint16_t mv, uint16_t ma, char out[VIEW_MAX + 1] );
+
+// Readback check result lines (D55) for a CTL_RB_* result; st and clSeen
+// for CTL_RB_DATA. Return the number of lines (1-3).
+uint8_t view_check( int result, const pd_pps_status_t *st, bool clSeen, char out[3][VIEW_MAX + 1] );
 
 #endif

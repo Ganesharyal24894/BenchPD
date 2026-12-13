@@ -7,19 +7,23 @@
 #include "app/ctl.h"
 #include "app/report.h"
 #include "app/settings.h"
+#include "app/view.h"
 #include "lib/out.h"
+#include "pd/pd_phy.h"
 #include "pd/pps_limits.h"
 
 static char s_line[CONSOLE_LINE_MAX + 1];
 static int s_len;
 static bool s_ready;
 static bool s_tooLong;
+static bool s_rbWait; // a shell readback check is open: print its CHECK line
 
 void console_init( void )
 {
 	s_len = 0;
 	s_ready = false;
 	s_tooLong = false;
+	s_rbWait = false;
 }
 
 void console_rx_byte( uint8_t ch )
@@ -58,8 +62,15 @@ void console_rx_byte( uint8_t ch )
 	s_line[s_len++] = (char)ch;
 }
 
+static void print_check( void );
+
 void console_poll( void )
 {
+	if ( s_rbWait && ctl_readback_result() != CTL_RB_CHECKING )
+	{
+		s_rbWait = false;
+		print_check();
+	}
 	if ( !s_ready )
 		return;
 	console_exec( s_line );
@@ -74,7 +85,9 @@ static void print_help( void )
 			  "  5v           back to fixed 5 V (PDO 1)\r\n"
 			  "  status       PDOs, contract, set point, counts, reset reason\r\n"
 			  "  caps         PDO list\r\n"
-			  "  limit [on|off]  user limits; limit <minV> <maxV> <maxA> sets them\r\n" );
+			  "  limit [on|off]  user limits; limit <minV> <maxV> <maxA> sets them\r\n"
+			  "  preset [use|save <n>]  presets 1-10; use requests, save stores the set point\r\n"
+			  "  readback [on|off|check]  PPS_Status readback\r\n" );
 }
 
 // "4.00V-11.00V max 2.00A" or "no PPS".
@@ -114,6 +127,11 @@ static void print_refusal( const pd_sel_t *sel, uint32_t mv, uint32_t ma )
 	{
 		pps_range_t r;
 		eff_range( &r );
+		if ( !r.any )
+		{
+			out_puts( "outside the user limits (no PPS range left, see limit)" );
+			break;
+		}
 		out_puts( "outside the user limits " );
 		print_range( &r );
 		out_puts( " (see limit)" );
@@ -124,10 +142,30 @@ static void print_refusal( const pd_sel_t *sel, uint32_t mv, uint32_t ma )
 	out_puts( ". No Request sent.\r\n" );
 }
 
-static void exec_set( uint32_t mvIn, uint32_t maIn )
+// "REFUSED: <reason>" for a PE_REQ_* result that is not a selection,
+// then tail. One place for the texts of set, 5v, preset use and readback.
+static const char *const s_noReq = ". No Request sent.\r\n";
+static void refuse( int r, const char *tail )
 {
-	ctl_set_t r;
-	switch ( ctl_set_pps( mvIn, maIn, &r ) )
+	const char *why;
+	switch ( r )
+	{
+	case PE_REQ_NO_CAPS: why = "no Source_Capabilities yet"; break;
+	case PE_REQ_BUSY: why = "negotiation in progress, try again"; break;
+	case PE_REQ_REV20: why = "the source uses PD 2.0, no PPS"; break;
+	case PE_REQ_NOT_PPS: why = "no PPS contract"; break;
+	default: why = "PDO 1 is not fixed 5 V"; break;
+	}
+	out_puts( "REFUSED: " );
+	out_puts( why );
+	out_puts( tail );
+}
+
+// The reply to a PPS request (set, preset use).
+static void reply_set( const ctl_set_t *rp )
+{
+	ctl_set_t r = *rp;
+	switch ( r.result )
 	{
 	case PE_REQ_OK:
 		out_puts( "OK request PPS APDO" );
@@ -141,11 +179,109 @@ static void exec_set( uint32_t mvIn, uint32_t maIn )
 		out_milli( r.mv, "V " );
 		out_milli( r.ma, "A. No Request sent.\r\n" );
 		break;
-	case PE_REQ_NO_CAPS: out_puts( "REFUSED: no Source_Capabilities yet. No Request sent.\r\n" ); break;
-	case PE_REQ_BUSY: out_puts( "REFUSED: negotiation in progress, try again. No Request sent.\r\n" ); break;
-	case PE_REQ_REV20: out_puts( "REFUSED: the source uses PD 2.0, no PPS. No Request sent.\r\n" ); break;
+	case PE_REQ_NO_CAPS:
+	case PE_REQ_BUSY:
+	case PE_REQ_REV20: refuse( r.result, s_noReq ); break;
 	default: out_puts( "REFUSED. No Request sent.\r\n" ); break;
 	}
+}
+
+static void exec_set( uint32_t mvIn, uint32_t maIn )
+{
+	ctl_set_t r;
+	ctl_set_pps( mvIn, maIn, &r );
+	reply_set( &r );
+}
+
+// ------------------------------------------------------------ preset (D59)
+
+static void exec_preset( const cmd_t *c )
+{
+	if ( c->form == PRE_LIST )
+	{
+		for ( uint8_t k = 0; k < PRESET_N; k++ )
+		{
+			const preset_t *p = ctl_preset( k );
+			out_printf( "PRESET %u ", (unsigned)( k + 1u ) );
+			if ( p->mv == 0 )
+			{
+				out_puts( "--\r\n" );
+				continue;
+			}
+			out_milli( p->mv, "V " );
+			out_milli( p->ma, ctl_preset_na( k ) ? "A n/a\r\n" : "A\r\n" );
+		}
+		out_printf( "(flash: %s)\r\n", settings_state_name() );
+		return;
+	}
+	uint8_t k = (uint8_t)( c->slot - 1 );
+	if ( c->form == PRE_USE )
+	{
+		ctl_set_t r;
+		if ( ctl_preset_use( k, &r ) == CTL_PRESET_EMPTY )
+			out_printf( "REFUSED preset %d is empty. No Request sent.\r\n", c->slot );
+		else
+			reply_set( &r );
+		return;
+	}
+	bool pps = ctl_preset_save( k );
+	const preset_t *p = ctl_preset( k );
+	out_printf( "OK preset %d = ", c->slot );
+	out_milli( p->mv, "V " );
+	out_milli( p->ma, pps ? "A (the set point now)\r\n" : "A (fixed 5 V: the start value)\r\n" );
+}
+
+// ------------------------------------------------------------ readback (D59)
+
+// "CHECK ..." line of the last result (D55 texts).
+static void print_check( void )
+{
+	const pe_t *pe = ctl_pe();
+	int res = ctl_readback_result();
+	if ( res != CTL_RB_DATA )
+	{
+		char l[3][VIEW_MAX + 1]; // the panel text (view_check())
+		view_check( res, &pe->ppsSt, false, l );
+		out_printf( "CHECK %s\r\n", l[0] );
+		return;
+	}
+	out_printf( "CHECK V=%s I=%s CL=%s\r\n", pe->ppsSt.vRaw != PPS_ST_V_NONE ? "yes" : "no",
+		pe->ppsSt.iRaw != PPS_ST_I_NONE ? "yes" : "no", pe->ppsStClSeen ? "yes" : "flag only (not confirmed)" );
+}
+
+static void exec_readback( const cmd_t *c )
+{
+	if ( c->form == RBF_QUERY )
+	{
+		out_printf( "READBACK show=%s\r\n", ctl_readback_show() ? "on" : "off" );
+		print_check();
+		uint16_t mv, ma;
+		bool cl;
+		if ( ctl_readback_fresh( phy_now_ms(), &mv, &ma, &cl ) )
+		{
+			out_puts( "MEASURED " );
+			out_milli( mv, "V " );
+			out_milli( ma, cl ? "A CL\r\n" : "A CV\r\n" );
+		}
+		return;
+	}
+	if ( c->form == RBF_OFF )
+	{
+		ctl_set_readback_show( false );
+		out_puts( "OK readback off\r\n" );
+		return;
+	}
+	if ( c->form == RBF_ON )
+		ctl_set_readback_show( true );
+	int r = ctl_readback_check();
+	if ( c->form == RBF_ON )
+		out_puts( r != PE_REQ_OK ? "OK readback on\r\n" : "OK readback on. Check started.\r\n" );
+	else if ( r == PE_REQ_OK )
+		out_puts( "OK check started\r\n" );
+	if ( r != PE_REQ_OK )
+		refuse( r, "\r\n" );
+	else
+		s_rbWait = true;
 }
 
 static void exec_5v( void )
@@ -155,9 +291,7 @@ static void exec_5v( void )
 	{
 	case PE_REQ_OK: out_puts( "OK request fixed 5 V (PDO 1)\r\n" ); break;
 	case PE_REQ_SAME: out_puts( "OK already fixed 5 V (PDO 1)\r\n" ); break;
-	case PE_REQ_NO_CAPS: out_puts( "REFUSED: no Source_Capabilities yet\r\n" ); break;
-	case PE_REQ_BUSY: out_puts( "REFUSED: negotiation in progress, try again\r\n" ); break;
-	default: out_puts( "REFUSED: PDO 1 is not fixed 5 V\r\n" ); break;
+	default: refuse( r, "\r\n" ); break;
 	}
 }
 
@@ -274,6 +408,8 @@ void console_exec( const char *line )
 	case CMD_CAPS: report_caps(); break;
 	case CMD_HELP: print_help(); break;
 	case CMD_LIMIT: exec_limit( &c ); break;
+	case CMD_PRESET: exec_preset( &c ); break;
+	case CMD_READBACK: exec_readback( &c ); break;
 	default: out_printf( "ERROR %s\r\n", c.err ? c.err : "bad command" ); break;
 	}
 }

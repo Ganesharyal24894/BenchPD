@@ -714,6 +714,12 @@ static void test_shell_limit( void )
 	(void)take_text();
 	console_exec( "set 12 1.5" );
 	CHECK( strstr( take_text(), "REFUSED 12.00V 1.50A: outside the user limits 4.00V-11.00V max 2.00A (see limit). No Request sent." ) != 0 );
+	// Limits that leave no PPS range (min V above the charger maximum).
+	console_exec( "limit 12 21 5" );
+	(void)take_text();
+	console_exec( "set 9 1.5" );
+	CHECK( strstr( take_text(),
+		"REFUSED 9.00V 1.50A: outside the user limits (no PPS range left, see limit). No Request sent." ) != 0 );
 	console_exec( "limit 4 11 2" );
 	(void)take_text();
 	console_exec( "set 7 1.2" );
@@ -1319,6 +1325,589 @@ static void test_scan_rules( void )
 	CHECK( strstr( take_text(), "state=WAIT_SOURCE_CAP" ) != 0 );
 }
 
+// ---------------------------------------------------------------- PPS status (D54)
+
+// Source PPS_Status (PD32 6.5.13): Extended, NDO 2, Source/DFP, rev 3.x,
+// type 01100b, the given MessageID. obj0 bits 15-0 = Extended header.
+#define PPSST_HDR( id ) ( (uint16_t)( 0x8000u | ( 2u << 12 ) | ( (id) << 9 ) | 0x01a0u | PD_EXT_PPS_STATUS ) )
+static void give_pps_status( uint32_t o0, uint32_t o1 )
+{
+	uint32_t o[2] = { o0, o1 };
+	stub_rx( PPSST_HDR( 6u ), 2, o );
+}
+static void give_bench_status( void ) { give_pps_status( 0xffff8004u, 0x000000ffu ); }
+
+// Count the Get_PPS_Status messages that the sink sent from index i.
+static int ppsst_sent( int from )
+{
+	int k = 0;
+	for ( int i = from; i < stub_ntx; i++ )
+		if ( !stub_tx[i].hardReset && pd_is_ctrl( stub_tx[i].header, PD_CTRL_GET_PPS_STATUS ) )
+			k++;
+	return k;
+}
+
+static void test_ppsst_request( void )
+{
+	// Fixed 5 V contract: no PPS contract, nothing due.
+	bring_up();
+	CHECK( s_pe.ppsStResult == PST_NONE );
+	CHECK( pe_request_pps_status( &s_pe ) == PE_REQ_NOT_PPS && !s_pe.ppsStDue );
+
+	// No capabilities yet.
+	stub_reset();
+	out_init();
+	pe_init( &s_pe );
+	ctl_init( &s_pe, 0 );
+	step();
+	CHECK( pe_request_pps_status( &s_pe ) == PE_REQ_NO_CAPS && !s_pe.ppsStDue );
+
+	// Revision 2.0 source.
+	stub_reset();
+	out_init();
+	pe_init( &s_pe );
+	ctl_init( &s_pe, 0 );
+	step();
+	give_caps( BENCH_PDO, 5, 0x5161u );
+	step();
+	accept_and_ready();
+	stub_now += T_SENDER_RESPONSE_MS + 1; // the reduced caps check (fix A) ends
+	step();
+	CHECK( s_pe.state == PE_READY && s_pe.rev == PD_REV_20 );
+	CHECK( pe_request_pps_status( &s_pe ) == PE_REQ_REV20 && !s_pe.ppsStDue );
+
+	// BUSY: not Ready, a Request due, a scan due, a check due.
+	ready_pps();
+	console_exec( "set 8 1.5" );
+	CHECK( pe_request_pps_status( &s_pe ) == PE_REQ_BUSY );
+	step();
+	CHECK( s_pe.state == PE_WAIT_ACCEPT && pe_request_pps_status( &s_pe ) == PE_REQ_BUSY );
+	accept_and_ready();
+	CHECK( ctl_scan() == PE_REQ_OK && pe_request_pps_status( &s_pe ) == PE_REQ_BUSY );
+	ready_pps();
+	CHECK( pe_request_pps_status( &s_pe ) == PE_REQ_OK );
+	CHECK( s_pe.ppsStDue && s_pe.ppsStResult == PST_WAIT );
+	CHECK( pe_request_pps_status( &s_pe ) == PE_REQ_BUSY );
+	CHECK( !pe_flash_ok( &s_pe, s_pe.readyMs + 1000 ) );
+}
+
+static void test_ppsst_replies( void )
+{
+	// Bench reply: PST_DATA with V and I not supported; readyMs stays.
+	ready_pps();
+	uint32_t t0 = s_pe.readyMs;
+	stub_now = t0 + 1000;
+	CHECK( pe_request_pps_status( &s_pe ) == PE_REQ_OK );
+	int n = stub_ntx;
+	step();
+	CHECK( stub_ntx == n + 1 && pd_is_ctrl( last_tx()->header, PD_CTRL_GET_PPS_STATUS ) );
+	CHECK( s_pe.state == PE_WAIT_PPS_ST && !s_pe.ppsStDue && s_pe.c.ppsStTx == 1 );
+	CHECK( strcmp( pe_state_name( s_pe.state ), "WAIT_PPS_STATUS" ) == 0 );
+	CHECK( !pe_flash_ok( &s_pe, stub_now ) );
+	stub_now += 14;
+	give_bench_status();
+	step();
+	CHECK( s_pe.state == PE_READY && s_pe.ppsStResult == PST_DATA && s_pe.c.ppsStRx == 1 );
+	CHECK( s_pe.ppsSt.vRaw == PPS_ST_V_NONE && s_pe.ppsSt.iRaw == PPS_ST_I_NONE && s_pe.ppsSt.flags == 0 );
+	CHECK( s_pe.ppsStMs == stub_now && s_pe.ppsStRdo == s_pe.active.rdo );
+	CHECK( s_pe.readyMs == t0 && s_pe.c.softResetTx == 0 && s_pe.c.hardResetTx == 0 );
+	CHECK( strcmp( take_text(), "" ) == 0 ); // no text for a check
+	// The keep-alive still goes 5 s after the PS_RDY.
+	n = stub_ntx;
+	stub_now = t0 + 4999;
+	step();
+	CHECK( stub_ntx == n );
+	stub_now = t0 + 5000;
+	step();
+	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == 0x5103841Eu && s_pe.c.keepAlive == 1 );
+	accept_and_ready();
+
+	// Valid data: 8.94 V, 1.30 A, OMF 1.
+	ready_pps();
+	CHECK( pe_request_pps_status( &s_pe ) == PE_REQ_OK );
+	step();
+	give_pps_status( 0x01bf8004u, 0x00000a1au );
+	step();
+	CHECK( s_pe.ppsStResult == PST_DATA && s_pe.ppsSt.vRaw == 447 && s_pe.ppsSt.iRaw == 26 );
+	CHECK( PPS_ST_OMF( s_pe.ppsSt.flags ) );
+
+	// Not_Supported and Reject: PST_NOT_SUP, no reset, readyMs stays.
+	uint8_t ans[] = { PD_CTRL_NOT_SUPPORTED, PD_CTRL_REJECT };
+	for ( unsigned i = 0; i < sizeof( ans ); i++ )
+	{
+		ready_pps();
+		t0 = s_pe.readyMs;
+		CHECK( pe_request_pps_status( &s_pe ) == PE_REQ_OK );
+		step();
+		stub_rx_ctrl( ans[i] );
+		stub_now += 5;
+		step();
+		CHECK( s_pe.state == PE_READY && s_pe.ppsStResult == PST_NOT_SUP && s_pe.c.ppsStNotSup == 1 );
+		CHECK( s_pe.readyMs == t0 && s_pe.c.reject == 0 && s_pe.c.protocolErr == 0 && s_pe.c.softResetTx == 0 );
+	}
+
+	// A PPS_Status that does not decode (Data Size 5): PST_NOT_SUP and a
+	// protocol error count, no reset.
+	ready_pps();
+	CHECK( pe_request_pps_status( &s_pe ) == PE_REQ_OK );
+	step();
+	give_pps_status( 0x01bf8005u, 0x00000a1au );
+	step();
+	CHECK( s_pe.state == PE_READY && s_pe.ppsStResult == PST_NOT_SUP && s_pe.c.protocolErr == 1 );
+	CHECK( s_pe.c.softResetTx == 0 && s_pe.c.ppsStNotSup == 0 );
+
+	// Timeout after tSenderResponse: PST_TIMEOUT, no reset.
+	ready_pps();
+	t0 = s_pe.readyMs;
+	CHECK( pe_request_pps_status( &s_pe ) == PE_REQ_OK );
+	step();
+	n = stub_ntx;
+	stub_now += T_SENDER_RESPONSE_MS;
+	step();
+	CHECK( s_pe.state == PE_WAIT_PPS_ST && s_pe.ppsStResult == PST_WAIT );
+	stub_now += 1;
+	step();
+	CHECK( s_pe.state == PE_READY && s_pe.ppsStResult == PST_TIMEOUT && s_pe.c.ppsStTimeout == 1 );
+	CHECK( stub_ntx == n && s_pe.readyMs == t0 && s_pe.c.softResetTx == 0 );
+
+	// A late PPS_Status in PE_READY: Soft_Reset, late count.
+	stub_now += 10;
+	give_bench_status();
+	step();
+	CHECK( pd_is_ctrl( last_tx()->header, PD_CTRL_SOFT_RESET ) && s_pe.c.ppsStLate == 1 );
+	CHECK( s_pe.state == PE_WAIT_SR_ACCEPT );
+
+	// An other message in the wait state: Soft_Reset (protocol error).
+	ready_pps();
+	CHECK( pe_request_pps_status( &s_pe ) == PE_REQ_OK );
+	step();
+	stub_rx_ctrl( PD_CTRL_ACCEPT );
+	step();
+	CHECK( pd_is_ctrl( last_tx()->header, PD_CTRL_SOFT_RESET ) && s_pe.c.protocolErr == 1 );
+	CHECK( s_pe.ppsStResult != PST_WAIT );
+
+	// An other extended message in PE_READY: Not_Supported, as before.
+	ready_pps();
+	uint32_t ext = 0;
+	stub_rx( (uint16_t)( 0x8000u | ( 1u << 12 ) | ( 4u << 9 ) | 0x01a0u | 0x01u ), 1, &ext );
+	step();
+	CHECK( pd_is_ctrl( last_tx()->header, PD_CTRL_NOT_SUPPORTED ) && s_pe.c.ppsStLate == 0 );
+}
+
+static void test_ppsst_order( void )
+{
+	// A due user Request goes first.
+	ready_pps();
+	console_exec( "set 8 1.5" );
+	s_pe.ppsStDue = true; // as a check asked just before the set
+	s_pe.ppsStResult = PST_WAIT;
+	step();
+	CHECK( last_tx()->obj[0] == pd_rdo_pps( 5, 8000, 1500 ) && s_pe.state == PE_WAIT_ACCEPT );
+	accept_and_ready();
+	step();
+	CHECK( pd_is_ctrl( last_tx()->header, PD_CTRL_GET_PPS_STATUS ) && s_pe.state == PE_WAIT_PPS_ST );
+
+	// A due keep-alive goes first.
+	ready_pps();
+	stub_now = s_pe.readyMs + 5000;
+	CHECK( pe_request_pps_status( &s_pe ) == PE_REQ_OK );
+	step();
+	CHECK( last_tx()->obj[0] == 0x5103841Eu && s_pe.c.keepAlive == 1 && s_pe.ppsStDue );
+	accept_and_ready();
+	step();
+	CHECK( pd_is_ctrl( last_tx()->header, PD_CTRL_GET_PPS_STATUS ) );
+
+	// A due scan goes first.
+	ready_pps();
+	CHECK( pe_request_pps_status( &s_pe ) == PE_REQ_OK );
+	s_pe.srcCapDue = true;
+	s_pe.srcCapResult = SCR_WAIT;
+	step();
+	CHECK( pd_is_ctrl( last_tx()->header, PD_CTRL_GET_SOURCE_CAP ) && s_pe.ppsStDue );
+	stub_now += T_SENDER_RESPONSE_MS + 1;
+	step();
+	CHECK( s_pe.state == PE_READY && s_pe.srcCapResult == SCR_TIMEOUT );
+	step();
+	CHECK( pd_is_ctrl( last_tx()->header, PD_CTRL_GET_PPS_STATUS ) );
+
+	// The contract is no longer PPS: the check is dropped.
+	ready_pps();
+	CHECK( pe_request_pps_status( &s_pe ) == PE_REQ_OK );
+	console_exec( "5v" );
+	int n = stub_ntx;
+	step();
+	accept_and_ready();
+	step();
+	CHECK( s_pe.active.kind == CT_FIXED && !s_pe.ppsStDue && s_pe.ppsStResult == PST_NONE );
+	CHECK( ppsst_sent( n ) == 0 );
+
+	// SinkTxNG: never sent, also when the keep-alive is forced at 9 s.
+	ready_pps();
+	uint32_t t0 = s_pe.readyMs;
+	CHECK( pe_request_pps_status( &s_pe ) == PE_REQ_OK );
+	stub_txOk = false;
+	n = stub_ntx;
+	for ( uint32_t t = 1; t <= 8999; t += 50 )
+	{
+		stub_now = t0 + t;
+		step();
+	}
+	CHECK( stub_ntx == n && s_pe.ppsStDue );
+	stub_now = t0 + 9000;
+	step();
+	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == 0x5103841Eu && s_pe.c.sinkTxForced == 1 );
+	accept_and_ready();
+	for ( int k = 0; k < 20; k++ )
+	{
+		stub_now += 50;
+		step();
+	}
+	CHECK( ppsst_sent( n ) == 0 && s_pe.ppsStDue );
+	stub_txOk = true;
+	stub_now += 1;
+	step();
+	CHECK( ppsst_sent( n ) == 1 );
+
+	// Discarded send: stays due. No GoodCRC: Soft_Reset.
+	ready_pps();
+	CHECK( pe_request_pps_status( &s_pe ) == PE_REQ_OK );
+	stub_txResult = PHY_TX_DISCARDED;
+	step();
+	CHECK( s_pe.ppsStDue && s_pe.state == PE_READY );
+	stub_txResult = PHY_TX_OK;
+	step();
+	CHECK( !s_pe.ppsStDue && s_pe.state == PE_WAIT_PPS_ST );
+	ready_pps();
+	CHECK( pe_request_pps_status( &s_pe ) == PE_REQ_OK );
+	stub_txResult = PHY_TX_FAIL;
+	n = stub_ntx;
+	step();
+	stub_txResult = PHY_TX_OK;
+	CHECK( pd_is_ctrl( stub_tx[n].header, PD_CTRL_GET_PPS_STATUS ) && pd_is_ctrl( stub_tx[n + 1].header, PD_CTRL_SOFT_RESET ) );
+	CHECK( s_pe.c.txFail == 2 && !s_pe.ppsStDue && s_pe.ppsStResult != PST_WAIT );
+
+	// Hard Reset clears a due check.
+	ready_pps();
+	CHECK( pe_request_pps_status( &s_pe ) == PE_REQ_OK );
+	stub_txOk = false;
+	step();
+	stub_hardResets = 1;
+	step();
+	stub_txOk = true;
+	CHECK( !s_pe.ppsStDue && s_pe.ppsStResult == PST_NONE && s_pe.state == PE_WAIT_CAPS );
+}
+
+// A check each 1 s for 60 s of fake time: the keep-alive goes out on
+// time, no reset.
+static void test_ppsst_poll_keepalive( void )
+{
+	ready_pps();
+	uint32_t ready0 = s_pe.readyMs;
+	uint32_t lastEnd = stub_now;
+	int ka = 0;
+	uint32_t worst = 0;
+	for ( uint32_t t = 0; t < 60000u; t++ )
+	{
+		stub_now++;
+		if ( s_pe.state == PE_READY && !s_pe.ppsStDue && (uint32_t)( stub_now - lastEnd ) >= 1000u )
+			CHECK( pe_request_pps_status( &s_pe ) == PE_REQ_OK );
+		int n = stub_ntx;
+		step();
+		if ( stub_ntx > n )
+		{
+			const stub_tx_t *x = last_tx();
+			if ( pd_is_ctrl( x->header, PD_CTRL_GET_PPS_STATUS ) )
+			{
+				stub_now += 14;
+				give_bench_status();
+				step();
+				lastEnd = stub_now;
+			}
+			else if ( x->nobj == 1 )
+			{
+				uint32_t late = stub_now - s_pe.readyMs;
+				if ( late > worst )
+					worst = late;
+				ka++;
+				accept_and_ready();
+			}
+		}
+		if ( stub_ntx > 60 )
+			stub_ntx = 0;
+	}
+	CHECK( ka >= 11 && ka <= 12 );
+	CHECK( worst >= T_PPS_KEEPALIVE_MS && worst <= T_PPS_KEEPALIVE_MS + 20u );
+	CHECK( s_pe.c.hardResetTx == 0 && s_pe.c.softResetTx == 0 && s_pe.c.protocolErr == 0 );
+	CHECK( s_pe.c.ppsStTx >= 50 && s_pe.c.ppsStRx == s_pe.c.ppsStTx && s_pe.c.ppsStLate == 0 );
+	CHECK( s_pe.readyMs != ready0 );
+}
+
+// ---------------------------------------------------------------- presets (D51-D53)
+
+static const uint32_t FULL7_PDO[7] = { 0x0001912cu, 0x0002d12cu, 0x0003c12cu, 0x0004b12cu, 0x000641f4u,
+	0xc0dc2164u, 0xc1a42164u };
+
+static void set_slot( uint8_t k, uint16_t mv, uint16_t ma )
+{
+	settings_t st = *settings_now();
+	st.pre[k].mv = mv;
+	st.pre[k].ma = ma;
+	settings_save( &st );
+}
+
+static void test_preset_ctl( void )
+{
+	// Defaults (no flash).
+	bring_up();
+	settings_init( 0 );
+	CHECK( ctl_preset( 0 )->mv == 3300 && ctl_preset( 3 )->mv == 12000 && ctl_preset( 4 )->mv == 0 );
+	CHECK( ctl_preset( 1 )->ma == 1000 && !ctl_readback_show() );
+
+	// Empty slot: no request.
+	ctl_set_t r;
+	int n = stub_ntx;
+	CHECK( ctl_preset_use( 4, &r ) == CTL_PRESET_EMPTY && !s_pe.targetPending && !ctl_preset_na( 4 ) );
+	step();
+	CHECK( stub_ntx == n );
+
+	// Use slot 2 (4.20 V 1.00 A): one Request with the slot values.
+	CHECK( ctl_preset_use( 1, &r ) == PE_REQ_OK && r.mv == 4200 && r.ma == 1000 );
+	step();
+	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 4, 4200, 1000 ) );
+	accept_and_ready();
+	CHECK( ctl_preset_use( 1, &r ) == PE_REQ_SAME );
+	// BUSY while a Request is open.
+	CHECK( ctl_preset_use( 2, &r ) == PE_REQ_OK );
+	step();
+	CHECK( ctl_preset_use( 1, &r ) == PE_REQ_BUSY );
+	accept_and_ready();
+
+	// Slot 4 (12.00 V) on an 11 V charger: refused and n/a.
+	CHECK( ctl_preset_na( 3 ) );
+	CHECK( ctl_preset_use( 3, &r ) == PE_REQ_REFUSED && r.sel.result == SEL_V_RANGE );
+	// Slot 1 (3.30 V): n/a only at floor 4000.
+	CHECK( ctl_preset_na( 0 ) == ( PPS_V_FLOOR_MV > 3300u ) );
+	// Limits 4-9 V: slot 1 outside the user limits (both floors).
+	pps_user_t u = { true, 4000, 9000, 2000 };
+	pe_set_user_limits( &s_pe, &u );
+	CHECK( ctl_preset_na( 0 ) && ctl_preset_use( 0, &r ) == PE_REQ_REFUSED && r.sel.result == SEL_LIMIT );
+	u.on = false;
+	pe_set_user_limits( &s_pe, &u );
+	step();
+	accept_and_ready();
+
+	// Save: PPS target -> its values; fixed 5 V -> 5.00 V / 1.00 A.
+	ready_pps();
+	CHECK( ctl_preset_save( 6 ) && ctl_preset( 6 )->mv == 9000 && ctl_preset( 6 )->ma == 1500 );
+	console_exec( "5v" );
+	step();
+	accept_and_ready();
+	CHECK( !ctl_preset_save( 7 ) && ctl_preset( 7 )->mv == 5000 && ctl_preset( 7 )->ma == 1000 );
+	CHECK( ctl_preset( 6 )->mv == 9000 ); // the other slot stays
+	CHECK( !ctl_preset_save( 3 ) && ctl_preset( 3 )->mv == 5000 && !ctl_preset_na( 3 ) ); // n/a slot
+
+	// No caps, rev 2.0: n/a and refused.
+	stub_reset();
+	out_init();
+	pe_init( &s_pe );
+	ctl_init( &s_pe, 0 );
+	settings_init( 0 );
+	step();
+	CHECK( ctl_preset_na( 1 ) && ctl_preset_use( 1, &r ) == PE_REQ_NO_CAPS );
+	give_caps( BENCH_PDO, 5, 0x5161u );
+	step();
+	accept_and_ready();
+	stub_now += T_SENDER_RESPONSE_MS + 1;
+	step();
+	CHECK( ctl_preset_na( 1 ) && ctl_preset_use( 1, &r ) == PE_REQ_REV20 );
+	(void)take_text();
+}
+
+// D53 grid: n/a if and only if the recall is refused; no PPS Request
+// outside the effective range reaches the PHY.
+static void test_preset_grid( void )
+{
+	const struct { const uint32_t *pdo; uint8_t n; } fx[2] = { { BENCH_PDO, 5 }, { FULL7_PDO, 7 } };
+	int mism = 0, outside = 0, nRef = 0, nOk = 0;
+	for ( int f = 0; f < 2; f++ )
+		for ( int lim = 0; lim < 2; lim++ )
+		{
+			stub_reset();
+			out_init();
+			pe_init( &s_pe );
+			ctl_init( &s_pe, 0 );
+			settings_init( 0 );
+			step();
+			give_caps( fx[f].pdo, fx[f].n, BENCH_CAPS_HDR );
+			step();
+			accept_and_ready();
+			pps_user_t u = { lim != 0, 4000, 12000, 2000 };
+			pe_set_user_limits( &s_pe, &u );
+			for ( uint16_t mv = 3000; mv <= 22000; mv += 260 )
+				for ( uint16_t ma = 1000; ma <= 5000; ma += 250 )
+				{
+					set_slot( 9, mv, ma );
+					bool na = ctl_preset_na( 9 );
+					ctl_set_t r;
+					stub_ntx = 0;
+					int res = ctl_preset_use( 9, &r );
+					bool refused = res != PE_REQ_OK && res != PE_REQ_SAME;
+					if ( na != refused )
+					{
+						mism++;
+						printf( "  grid: %u mV %u mA na %d result %d\n", mv, ma, na, res );
+					}
+					refused ? nRef++ : nOk++;
+					if ( res == PE_REQ_OK )
+					{
+						step();
+						accept_and_ready();
+						if ( !rdos_inside( 0 ) )
+							outside++;
+					}
+				}
+		}
+	CHECK( mism == 0 && outside == 0 && nRef > 100 && nOk > 100 );
+	(void)take_text();
+}
+
+// ---------------------------------------------------------------- shell preset / readback (D59)
+
+static void test_shell_preset( void )
+{
+	bring_up();
+	settings_init( 0 );
+	(void)take_text();
+	console_exec( "preset" );
+	const char *t = take_text();
+	CHECK( strstr( t, "PRESET 1 3.30V 1.00A" ) != 0 );
+	CHECK( strstr( t, "PRESET 4 12.00V 1.00A n/a\r\n" ) != 0 );
+	CHECK( strstr( t, "PRESET 5 --\r\n" ) != 0 && strstr( t, "PRESET 10 --\r\n" ) != 0 );
+	CHECK( strstr( t, "(flash: " ) != 0 );
+	CHECK( ( strstr( t, "PRESET 1 3.30V 1.00A n/a" ) != 0 ) == ( PPS_V_FLOOR_MV > 3300u ) );
+
+	console_exec( "preset use 5" );
+	CHECK( strstr( take_text(), "REFUSED preset 5 is empty. No Request sent.\r\n" ) != 0 );
+	console_exec( "preset use 2" );
+	CHECK( strstr( take_text(), "OK request PPS APDO4 4.20V 1.00A\r\n" ) != 0 );
+	step();
+	accept_and_ready();
+	(void)take_text();
+	console_exec( "preset use 2" );
+	CHECK( strstr( take_text(), "OK already PPS APDO4 4.20V 1.00A. No Request sent.\r\n" ) != 0 );
+	console_exec( "preset use 4" );
+	CHECK( strstr( take_text(), "REFUSED 12.00V 1.00A: no PPS APDO covers this voltage" ) != 0 );
+	console_exec( "limit 4 9 2" );
+	console_exec( "limit on" );
+	(void)take_text();
+	console_exec( "preset use 1" );
+	CHECK( strstr( take_text(), "REFUSED 3.30V 1.00A: outside the user limits" ) != 0 );
+	console_exec( "limit off" );
+	(void)take_text();
+
+	console_exec( "preset save 3" );
+	CHECK(  strstr( take_text(), "OK preset 3 = 4.20V 1.00A (the set point now)\r\n" ) != 0 );
+	console_exec( "5v" );
+	step();
+	accept_and_ready();
+	(void)take_text();
+	console_exec( "preset save 10" );
+	CHECK( strstr( take_text(), "OK preset 10 = 5.00V 1.00A (fixed 5 V: the start value)\r\n" ) != 0 );
+	console_exec( "preset" );
+	t = take_text();
+	CHECK( strstr( t, "PRESET 3 4.20V 1.00A\r\n" ) != 0 && strstr( t, "PRESET 10 5.00V 1.00A\r\n" ) != 0 );
+	console_exec( "preset use 11" );
+	CHECK( strstr( take_text(), "ERROR use: preset, preset use <1-10> or preset save <1-10>" ) != 0 );
+}
+
+static void test_shell_readback( void )
+{
+	bring_up();
+	settings_init( 0 );
+	(void)take_text();
+	console_exec( "readback" );
+	const char *t = take_text();
+	CHECK( strstr( t, "READBACK show=off\r\n" ) != 0 && strstr( t, "CHECK not checked\r\n" ) != 0 );
+	console_exec( "readback check" );
+	CHECK( strstr( take_text(), "REFUSED: no PPS contract\r\n" ) != 0 );
+	console_exec( "readback" );
+	CHECK( strstr( take_text(), "CHECK no PPS contract\r\n" ) != 0 );
+	console_exec( "readback on" );
+	t = take_text();
+	CHECK( strstr( t, "OK readback on\r\n" ) != 0 && strstr( t, "REFUSED: no PPS contract\r\n" ) != 0 );
+	CHECK( ctl_readback_show() );
+	console_exec( "readback off" );
+	CHECK( strstr( take_text(), "OK readback off\r\n" ) != 0 && !ctl_readback_show() );
+
+	// A check at PPS 9 V: the CHECK line comes when it ends.
+	ready_pps();
+	console_exec( "readback check" );
+	CHECK( strstr( take_text(), "OK check started\r\n" ) != 0 );
+	console_exec( "readback" );
+	CHECK( strstr( take_text(), "CHECK checking...\r\n" ) != 0 );
+	step();
+	console_poll();
+	CHECK( strcmp( take_text(), "" ) == 0 );
+	stub_now += 14;
+	give_bench_status();
+	step();
+	console_poll();
+	CHECK( strstr( take_text(), "CHECK V=no I=no CL=flag only (not confirmed)\r\n" ) != 0 );
+	console_poll();
+	CHECK( strcmp( take_text(), "" ) == 0 ); // once
+	console_exec( "status" );
+	t = take_text();
+	CHECK( strstr( t, "READBACK show=off v=no i=no cl=unconfirmed\r\n" ) != 0 );
+	CHECK( strstr( t, "COUNT pps_status tx=1 rx=1 timeout=0 not_sup=0 late=0\r\n" ) != 0 );
+
+	// Valid data with OMF 1: CL yes, MEASURED with fresh data.
+	console_exec( "readback on" );
+	CHECK( strstr( take_text(), "OK readback on. Check started.\r\n" ) != 0 );
+	step();
+	give_pps_status( 0x01bf8004u, 0x00000a1au );
+	step();
+	console_poll();
+	CHECK( strstr( take_text(), "CHECK V=yes I=yes CL=yes\r\n" ) != 0 );
+	console_exec( "readback" );
+	t = take_text();
+	CHECK( strstr( t, "READBACK show=on\r\n" ) != 0 && strstr( t, "MEASURED 8.94V 1.30A CL\r\n" ) != 0 );
+	stub_now += CTL_RB_FRESH_MS + 1;
+	console_exec( "readback" );
+	CHECK( strstr( take_text(), "MEASURED" ) == 0 ); // old data
+	// CL stays seen after an OMF 0 reply; MEASURED shows CV.
+	console_exec( "readback check" );
+	step();
+	give_pps_status( 0x01bf8004u, 0x0000001au );
+	step();
+	console_poll();
+	CHECK( strstr( take_text(), "CHECK V=yes I=yes CL=yes\r\n" ) != 0 );
+	console_exec( "readback" );
+	CHECK( strstr( take_text(), "MEASURED 8.94V 1.30A CV\r\n" ) != 0 );
+
+	// Timeout and Not_Supported texts; BUSY.
+	console_exec( "readback check" );
+	step();
+	stub_now += T_SENDER_RESPONSE_MS + 1;
+	step();
+	console_poll();
+	CHECK( strstr( take_text(), "CHECK no answer\r\n" ) != 0 );
+	console_exec( "readback check" );
+	step();
+	stub_rx_ctrl( PD_CTRL_NOT_SUPPORTED );
+	step();
+	console_poll();
+	CHECK( strstr( take_text(), "CHECK not supported\r\n" ) != 0 );
+	console_exec( "set 8 1.5" );
+	console_exec( "readback check" );
+	CHECK( strstr( take_text(), "REFUSED: negotiation in progress, try again\r\n" ) != 0 );
+	console_exec( "help" );
+	t = take_text();
+	CHECK( strstr( t, "  preset [use|save <n>]  presets 1-10; use requests, save stores the set point\r\n" ) != 0 );
+	CHECK( strstr( t, "  readback [on|off|check]  PPS_Status readback\r\n" ) != 0 );
+	console_exec( "readback maybe" );
+	CHECK( strstr( take_text(), "ERROR use: readback, readback on, readback off or readback check" ) != 0 );
+}
+
 int main( void )
 {
 	test_policy_attach();
@@ -1339,5 +1928,13 @@ int main( void )
 	test_shell_limit();
 	test_review_caps_rules();
 	test_review_reordered_caps();
+	test_ppsst_request();
+	test_ppsst_replies();
+	test_ppsst_order();
+	test_ppsst_poll_keepalive();
+	test_preset_ctl();
+	test_preset_grid();
+	test_shell_preset();
+	test_shell_readback();
 	return test_summary();
 }

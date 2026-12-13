@@ -1,5 +1,5 @@
-// Control panel: home screen with a menu, Set V/I, Limits and Scan
-// charger. It draws into a framebuffer and makes its requests only
+// Control panel: home screen with a menu, Set V/I, Limits, Scan charger,
+// Presets and Readback. It draws into a framebuffer and makes its requests only
 // through ctl.
 //
 // The main loop gives the time. No hardware access. Main loop context
@@ -8,6 +8,7 @@
 #ifndef PANEL_H
 #define PANEL_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "app/keys.h"
@@ -18,6 +19,7 @@
 #define PANEL_STEP_MA 50u
 #define PANEL_SAVE_MS 2000u // an edit is saved this long after the last key event
 #define PANEL_RESCAN_MS 3000u // Scan charger: scan again this long after an answer
+#define PANEL_DIM_MS 60000u   // dim after this long with no key activity (D57)
 
 // Call after ctl_init().
 void panel_init( uint32_t now );
@@ -28,6 +30,10 @@ void panel_key( const key_ev_t *ev, uint32_t now );
 // 1 s commit, scan result, then draw the screen. The screen is drawn
 // again only when its model changes; only changed chunks get dirty.
 void panel_step( uint32_t now );
+
+// True while the display is dimmed (D57). main.c gives it to the display
+// driver each pass.
+bool panel_dim( void );
 
 // The front buffer for the display driver.
 gfx_t *panel_gfx( void );
