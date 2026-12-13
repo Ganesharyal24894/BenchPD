@@ -83,15 +83,17 @@ attach : $(MINICHLINK)/minichlink
 # Host tests (no board, no device access). One binary per layer; each
 # links only the sources of its layers, so a hidden dependency gives a
 # link error.
-SRC_LIB := src/lib/crc32.c src/lib/out.c
+SRC_LIB := src/lib/crc32.c src/lib/out.c src/lib/gfx.c
 SRC_PD  := src/pd/pd_msg.c src/pd/pps_limits.c src/pd/pd_policy.c
-SRC_APP := src/app/cmd.c src/app/ctl.c src/app/report.c src/app/console.c
+SRC_APP := src/app/cmd.c src/app/ctl.c src/app/report.c src/app/console.c src/app/keys.c
 SRC_BOARD := src/board/board.c src/board/pd_phy.c src/board/sdi.c
 
 HOST_CC ?= cc
+# ../ch32fun/extralibs: font_8x8.h for src/lib/gfx.c (data only). The
+# firmware build has this path from ch32fun.mk.
 HOST_CFLAGS := -std=gnu11 -Wall -Wextra -Werror -O1 -DHOST_TEST \
-	-DFW_VERSION='"host"' -Isrc -Itest
-HOST_TESTS := lib pd_msg pps_limits cmd sink
+	-DFW_VERSION='"host"' -Isrc -Itest -I../ch32fun/extralibs
+HOST_TESTS := lib pd_msg pps_limits cmd sink keys
 
 TEST_SRC_lib        := test/test_lib.c test/test.c $(SRC_LIB)
 TEST_SRC_pd_msg     := test/test_pd_msg.c test/test.c src/pd/pd_msg.c
@@ -99,6 +101,7 @@ TEST_SRC_pps_limits := test/test_pps_limits.c test/test.c src/pd/pd_msg.c src/pd
 TEST_SRC_cmd        := test/test_cmd.c test/test.c src/app/cmd.c
 TEST_SRC_sink       := test/test_sink.c test/test.c test/sink_fixture.c test/fakes/stub_phy.c \
 	$(SRC_LIB) $(SRC_PD) $(SRC_APP)
+TEST_SRC_keys       := test/test_keys.c test/test.c src/app/keys.c
 
 # "test" builds all binaries on each run, so a changed header is never
 # missed. A compile error stops at once. A failed test binary does not stop

@@ -10,6 +10,55 @@ uint32_t pd_round_step( uint32_t v, uint32_t step )
 	return ( ( v + step / 2u ) / step ) * step;
 }
 
+// A PPS APDO that a set point can use: min <= max and a current above 0
+// (as in pd_select_apdo()), and the floor not above the maximum.
+static bool usable_apdo( uint32_t pdo, pd_pdo_info_t *info )
+{
+	pd_pdo_decode( pdo, info );
+	return info->kind == PDO_KIND_PPS && info->minMv <= info->maxMv && info->maxMa != 0 &&
+		pd_pps_low_mv( info->minMv ) <= info->maxMv;
+}
+
+void pd_pps_range( const uint32_t *pdo, uint8_t n, pps_range_t *r )
+{
+	r->any = false;
+	r->minMv = 0;
+	r->maxMv = 0;
+	r->maxMa = 0;
+	for ( uint8_t i = 0; i < n && i < PD_MAX_OBJ; i++ )
+	{
+		pd_pdo_info_t info;
+		if ( !usable_apdo( pdo[i], &info ) )
+			continue;
+		// The lowest set point is on the 20 mV step (pd_select_apdo).
+		uint32_t low = pd_pps_low_mv( info.minMv );
+		low = ( low + PPS_STEP_MV - 1u ) / PPS_STEP_MV * PPS_STEP_MV;
+		if ( !r->any || low < r->minMv )
+			r->minMv = (uint16_t)low;
+		if ( info.maxMv > r->maxMv )
+			r->maxMv = info.maxMv;
+		if ( info.maxMa > r->maxMa )
+			r->maxMa = info.maxMa;
+		r->any = true;
+	}
+}
+
+uint16_t pd_pps_max_ma( const uint32_t *pdo, uint8_t n, uint16_t mv )
+{
+	uint16_t best = 0;
+	for ( uint8_t i = 0; i < n && i < PD_MAX_OBJ; i++ )
+	{
+		pd_pdo_info_t info;
+		if ( !usable_apdo( pdo[i], &info ) )
+			continue;
+		if ( mv < pd_pps_low_mv( info.minMv ) || mv > info.maxMv )
+			continue;
+		if ( info.maxMa > best )
+			best = info.maxMa;
+	}
+	return best;
+}
+
 void pd_select_apdo( const uint32_t *pdo, uint8_t n, uint16_t mv, uint16_t ma, pd_sel_t *sel )
 {
 	sel->result = SEL_NO_PPS;

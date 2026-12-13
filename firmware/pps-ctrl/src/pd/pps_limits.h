@@ -6,6 +6,7 @@
 #ifndef PPS_LIMITS_H
 #define PPS_LIMITS_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 // Limits of this firmware (notes/pps-control/requirements.md, Limits).
@@ -46,6 +47,20 @@ typedef struct
 // If more than one APDO covers the set point, use the one with the lowest
 // maximum voltage. If two have the same maximum voltage, use the first.
 void pd_select_apdo( const uint32_t *pdo, uint8_t n, uint16_t mv, uint16_t ma, pd_sel_t *sel );
+
+// PPS range of the charger, for a set-point editor (control panel D20).
+// Only the APDOs that pd_select_apdo() can use count.
+typedef struct
+{
+	bool any;       // at least one usable PPS APDO
+	uint16_t minMv; // lowest voltage (with the floor, up to the 20 mV step)
+	uint16_t maxMv; // highest voltage
+	uint16_t maxMa; // highest current of all APDOs
+} pps_range_t;
+void pd_pps_range( const uint32_t *pdo, uint8_t n, pps_range_t *r );
+
+// Highest current of the APDOs that cover mv; 0 if none covers it.
+uint16_t pd_pps_max_ma( const uint32_t *pdo, uint8_t n, uint16_t mv );
 
 // Round v to the nearest multiple of step. A value at the half step goes up.
 uint32_t pd_round_step( uint32_t v, uint32_t step );
