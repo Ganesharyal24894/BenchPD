@@ -50,4 +50,9 @@ void keys_init( uint8_t rawAtBoot, uint32_t now );
 // while one key is held, no event comes until all keys are released.
 bool keys_step( uint8_t raw, uint32_t now, key_ev_t *ev );
 
+// True while a key is down (debounced) or its raw level is still in the
+// debounce time (candidate level), so a new press holds a timer before
+// its first event (control panel D33).
+bool keys_any_down( void );
+
 #endif

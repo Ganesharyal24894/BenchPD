@@ -35,6 +35,7 @@ static inline uint16_t pd_pps_low_mv( uint16_t apdoMinMv )
 #define SEL_V_RANGE   3 // no PPS APDO covers the voltage
 #define SEL_I_HIGH    4 // the APDOs that cover the voltage have less current
 #define SEL_BAD_STEP  5 // mv or ma is not on the 20 mV / 50 mA step
+#define SEL_LIMIT     6 // outside the user limits (control panel D36)
 
 typedef struct
 {
@@ -61,6 +62,38 @@ void pd_pps_range( const uint32_t *pdo, uint8_t n, pps_range_t *r );
 
 // Highest current of the APDOs that cover mv; 0 if none covers it.
 uint16_t pd_pps_max_ma( const uint32_t *pdo, uint8_t n, uint16_t mv );
+
+// The charger range with no floor (the Limits screen reference line,
+// D39, D47): the same APDOs as pd_pps_range(), minMv = the APDO minimum.
+void pd_pps_range_raw( const uint32_t *pdo, uint8_t n, pps_range_t *r );
+
+// User limits (control panel D35). Off: the charger range; the values
+// stay.
+typedef struct
+{
+	bool on;
+	uint16_t minMv; // lowest PPS voltage
+	uint16_t maxMv; // highest PPS voltage
+	uint16_t maxMa; // highest PPS current limit
+} pps_user_t;
+
+// Bounds of the limit values in this build (D35): 3.3 V (or the floor,
+// if higher) to 21 V (PD32 Table 4.2, SPR PPS), 1 A to 5 A (PD32 Table
+// 3.4).
+#define LIM_V_LO ( PPS_V_FLOOR_MV > 3300u ? (uint16_t)PPS_V_FLOOR_MV : (uint16_t)3300u )
+#define LIM_V_HI 21000u
+#define LIM_I_LO PPS_MIN_MA
+#define LIM_I_HI 5000u
+
+// Effective range (D36): the range of pd_pps_range() cut by the limits
+// (u NULL or off: no cut). minMv goes up to the 20 mV step. any = false
+// when nothing is left.
+void pd_pps_eff_range( const uint32_t *pdo, uint8_t n, const pps_user_t *u, pps_range_t *r );
+
+// Highest current at mv inside the effective range: the lower of
+// pd_pps_max_ma() and the max I limit; 0 outside the effective voltage
+// range.
+uint16_t pd_pps_eff_max_ma( const uint32_t *pdo, uint8_t n, const pps_user_t *u, uint16_t mv );
 
 // Round v to the nearest multiple of step. A value at the half step goes up.
 uint32_t pd_round_step( uint32_t v, uint32_t step );

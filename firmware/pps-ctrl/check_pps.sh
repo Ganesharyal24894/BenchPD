@@ -9,6 +9,9 @@
 #    - a sleep instruction (__WFI, __WFE, "wfi")
 #    - extralibs/usbd.c in the build (it turns off the SDI pins)
 #    - a PD_RST_EN or CC_PU_ value that sets the bit (comments are allowed)
+#    - a write to a FLASH-> register outside src/board/flash.c, any option
+#      byte access (OBKEYR, OB->) and any write to FLASH->STATR (it also
+#      changes BOOT_MODE and BOOT_LOCK) (control panel D43)
 # 2. Layer check (src/, plan section 3). It fails on an include of:
 #    - app/ or board/ in src/lib/ or src/pd/, and pd/ in src/lib/
 #    - board/ in src/app/
@@ -41,6 +44,28 @@ mapfile -t files < <(find "$src_dir" -path "$src_dir/test" -prune -o -type f \
 hits=$(grep -nHE 'AFIO->PCFR1|__WFI|__WFE|"wfi|\bwfi\b *"|CC_PU_(330|180|80)|\| *PD_RST_EN|PD_RST_EN *\|' "${files[@]}")
 if [ -n "$hits" ]; then
 	echo "check_pps: FAIL: forbidden register use:" >&2
+	echo "$hits" >&2
+	fail=1
+fi
+
+# Flash: register writes only in the flash driver; no option bytes; never
+# a write to FLASH->STATR.
+wr='[[:space:]]*(=[^=]|\|=|&=|\^=)'
+hits=$(grep -nHE "FLASH->[A-Z_]+${wr}" "${files[@]}" | grep -vE "^$src_dir/src/board/flash\.c:")
+if [ -n "$hits" ]; then
+	echo "check_pps: FAIL: FLASH-> register writes only in src/board/flash.c:" >&2
+	echo "$hits" >&2
+	fail=1
+fi
+hits=$(grep -nHE 'OBKEYR|OB->' "${files[@]}")
+if [ -n "$hits" ]; then
+	echo "check_pps: FAIL: no option byte access (OBKEYR, OB->):" >&2
+	echo "$hits" >&2
+	fail=1
+fi
+hits=$(grep -nHE "FLASH->STATR${wr}" "${files[@]}")
+if [ -n "$hits" ]; then
+	echo "check_pps: FAIL: no write to FLASH->STATR (it changes BOOT_MODE and BOOT_LOCK):" >&2
 	echo "$hits" >&2
 	fail=1
 fi

@@ -60,6 +60,11 @@ void keys_init( uint8_t rawAtBoot, uint32_t now )
 	s_press = PRESS_NONE;
 }
 
+bool keys_any_down( void )
+{
+	return ( s_stable | s_cand ) != 0;
+}
+
 bool keys_step( uint8_t raw, uint32_t now, key_ev_t *ev )
 {
 	if ( (uint32_t)( now - s_sampleMs ) >= KEYS_SAMPLE_MS )

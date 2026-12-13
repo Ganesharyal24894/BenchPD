@@ -107,6 +107,35 @@ void view_range( const pps_range_t *r, char l1[VIEW_MAX + 1], char l2[VIEW_MAX +
 	put_milli( &m, r->maxMa, 2, "A" );
 }
 
+void view_range_line( const pps_range_t *r, char out[VIEW_MAX + 1] )
+{
+	char a[VIEW_MAX + 1], b[VIEW_MAX + 1];
+	view_range( r, a, b );
+	line_t l = begin( out );
+	put_s( &l, a );
+	if ( b[0] )
+	{
+		put_c( &l, ' ' );
+		put_s( &l, b );
+	}
+}
+
+void view_charger_line( const uint32_t *pdo, uint8_t n, char out[VIEW_MAX + 1] )
+{
+	pps_range_t r;
+	pd_pps_range_raw( pdo, n, &r );
+	line_t l = begin( out );
+	if ( !r.any )
+	{
+		put_s( &l, "no PPS" );
+		return;
+	}
+	put_s( &l, "PPS " );
+	put_milli( &l, ( r.minMv + 99u ) / 100u * 100u, 1, "-" );
+	put_milli( &l, r.maxMv, 1, "V " );
+	put_milli( &l, r.maxMa, 2, "A" );
+}
+
 void view_pdo( uint32_t pdo, char out[VIEW_MAX + 1] )
 {
 	line_t l = begin( out );

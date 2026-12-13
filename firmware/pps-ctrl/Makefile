@@ -35,7 +35,8 @@ ADDITIONAL_C_FILES := src/lib/crc32.c src/pd/pd_msg.c src/board/pd_phy.c src/pd/
 	src/app/cmd.c src/lib/out.c src/app/console.c src/board/sdi.c src/pd/pps_limits.c \
 	src/app/ctl.c src/app/report.c src/board/board.c \
 	src/lib/gfx.c src/lib/font5x7.c src/app/keys.c src/app/view.c src/app/panel.c \
-	src/board/i2c_bb.c src/board/display.c src/board/buttons.c
+	src/board/i2c_bb.c src/board/display.c src/board/buttons.c src/board/flash.c \
+	src/app/settings.c
 
 # Compiler (pd-detect decision D13).
 XPACK := $(HOME)/toolchains/xpack-riscv-none-elf-gcc-15.2.0-1
@@ -65,8 +66,15 @@ LOCAL_C := main.c $(ADDITIONAL_C_FILES)
 strict : $(LOCAL_C) $(HDRS)
 	$(PREFIX)-gcc -fsyntax-only $(CFLAGS) -Wextra -Werror $(LOCAL_C)
 
+# The settings record is in the last 2 flash pages from 0x0800F600
+# (control panel D40): the image must end below them.
+SETTINGS_PAGE_OFFSET := 62976
 check : strict $(TARGET).bin
 	NM=$(PREFIX)-nm ./check_pps.sh . $(TARGET).elf
+	@if [ $(CODE_LIMIT) -gt $(SETTINGS_PAGE_OFFSET) ]; then \
+		echo "size check: FAIL: CODE_LIMIT $(CODE_LIMIT) reaches the settings pages at offset $(SETTINGS_PAGE_OFFSET)"; \
+		exit 1; \
+	fi
 	@size=$$(stat -c %s $(TARGET).bin); \
 	if [ $$size -gt $(CODE_LIMIT) ]; then \
 		echo "size check: FAIL: $(TARGET).bin is $$size bytes, limit $(CODE_LIMIT) bytes"; \
@@ -89,15 +97,15 @@ attach : $(MINICHLINK)/minichlink
 SRC_LIB := src/lib/crc32.c src/lib/out.c src/lib/gfx.c src/lib/font5x7.c
 SRC_PD  := src/pd/pd_msg.c src/pd/pps_limits.c src/pd/pd_policy.c
 SRC_APP := src/app/cmd.c src/app/ctl.c src/app/report.c src/app/console.c src/app/keys.c \
-	src/app/view.c src/app/panel.c
+	src/app/view.c src/app/panel.c src/app/settings.c
 SRC_BOARD := src/board/board.c src/board/pd_phy.c src/board/sdi.c src/board/i2c_bb.c \
-	src/board/display.c src/board/buttons.c
+	src/board/display.c src/board/buttons.c src/board/flash.c
 
 HOST_CC ?= cc
 HOST_CFLAGS := -std=gnu11 -Wall -Wextra -Werror -O1 -DHOST_TEST \
 	-DFW_VERSION='"host"' -Isrc -Itest
-HOST_TESTS := lib pd_msg pps_limits cmd sink keys panel \
-	pps_limits_floor4000 sink_floor4000 panel_floor4000
+HOST_TESTS := lib pd_msg pps_limits cmd sink keys panel settings \
+	pps_limits_floor4000 sink_floor4000 panel_floor4000 settings_floor4000
 
 TEST_SRC_lib        := test/test_lib.c test/test.c $(SRC_LIB)
 TEST_SRC_pd_msg     := test/test_pd_msg.c test/test.c src/pd/pd_msg.c
@@ -108,6 +116,8 @@ TEST_SRC_sink       := test/test_sink.c test/test.c test/sink_fixture.c test/fak
 TEST_SRC_keys       := test/test_keys.c test/test.c src/app/keys.c
 TEST_SRC_panel      := test/test_panel.c test/test.c test/sink_fixture.c test/fakes/stub_phy.c \
 	$(SRC_LIB) $(SRC_PD) $(SRC_APP)
+TEST_SRC_settings   := test/test_settings.c test/test.c test/sink_fixture.c test/fakes/stub_phy.c \
+	test/fakes/fake_flash.c $(SRC_LIB) $(SRC_PD) $(SRC_APP)
 # Extra compiler options per binary. The panel test adds a menu item and
 # reads the golden frames (control panel D29) from test/golden.
 TEST_CFLAGS_panel   := -DPANEL_TEST_ITEM -DGOLDEN_DIR='"test/golden"'
@@ -118,9 +128,11 @@ FLOOR_4000 := -DPPS_V_FLOOR_MV=4000u
 TEST_SRC_pps_limits_floor4000 := $(TEST_SRC_pps_limits)
 TEST_SRC_sink_floor4000       := $(TEST_SRC_sink)
 TEST_SRC_panel_floor4000      := $(TEST_SRC_panel)
+TEST_SRC_settings_floor4000   := $(TEST_SRC_settings)
 TEST_CFLAGS_pps_limits_floor4000 := $(FLOOR_4000)
 TEST_CFLAGS_sink_floor4000       := $(FLOOR_4000)
 TEST_CFLAGS_panel_floor4000      := $(TEST_CFLAGS_panel) $(FLOOR_4000)
+TEST_CFLAGS_settings_floor4000   := $(FLOOR_4000)
 
 # "test" builds all binaries on each run, so a changed header is never
 # missed. A compile error stops at once. A failed test binary does not stop

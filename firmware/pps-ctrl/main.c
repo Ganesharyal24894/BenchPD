@@ -31,12 +31,14 @@
 #include "app/ctl.h"
 #include "app/keys.h"
 #include "app/panel.h"
+#include "app/settings.h"
 #include "lib/out.h"
 #include "pd/pd_phy.h"
 #include "pd/pd_policy.h"
 #include "board/board.h"
 #include "board/buttons.h"
 #include "board/display.h"
+#include "board/flash.h"
 #include "board/i2c_bb.h"
 #include "board/sdi.h"
 
@@ -66,6 +68,11 @@ int main( void )
 	phy_init();
 	pe_init( &s_pe );
 	ctl_init( &s_pe, resetFlags );
+	// User limits from the flash record (control panel D40, D41).
+	settings_init( &flash_port );
+	pps_user_t lim;
+	int limLoad = settings_load( &lim );
+	ctl_load_limits( &lim );
 	console_init();
 	uint32_t t0 = phy_now_ms();
 	keys_init( buttons_raw(), t0 ); // keys held at reset: no event
@@ -78,6 +85,10 @@ int main( void )
 		out_printf( "Display at I2C 0x%02x\r\n", (unsigned)display_addr() );
 	else
 		out_puts( "No display found at I2C 0x3c or 0x3d\r\n" );
+	if ( limLoad == SET_LOAD_BLANK )
+		out_puts( "Limits: no saved data, off\r\n" );
+	else if ( limLoad == SET_LOAD_BAD )
+		out_puts( "Limits: saved data not valid, off\r\n" );
 	out_puts( "Type help for the commands.\r\n" );
 
 	while ( 1 )
@@ -90,6 +101,7 @@ int main( void )
 		if ( keys_step( buttons_raw(), now, &ev ) )
 			panel_key( &ev, now );
 		panel_step( now );
+		settings_step( now ); // at most one flash step, in a quiet PD time
 		display_poll( panel_gfx(), now ); // one chunk at most, last
 	}
 }

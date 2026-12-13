@@ -106,6 +106,7 @@ typedef struct
 	bool srcCapDue;        // Get_Source_Cap not sent yet
 	uint8_t srcCapResult;  // SCR_* of the last scan
 	bool firstPsRdyDone;   // first PS_RDY of this boot seen (reduced caps check)
+	pps_user_t user;       // user limits (control panel D36), a copy
 
 	pe_counts_t c;
 } pe_t;
@@ -125,11 +126,24 @@ void pe_step( pe_t *pe, uint32_t nowMs );
 #define PE_REQ_REFUSED 6 // set point outside the limits (see sel)
 
 // Ask for a PPS set point. mv and ma must be rounded to 20 mV and 50 mA.
-// No Request goes out if the result is not PE_REQ_OK.
+// No Request goes out if the result is not PE_REQ_OK. Outside the user
+// limits: PE_REQ_REFUSED with SEL_LIMIT. Equal to the active PPS
+// contract: PE_REQ_SAME (the target is the active contract again).
 int pe_request_pps( pe_t *pe, uint16_t mv, uint16_t ma, pd_sel_t *sel );
 
 // Ask for the fixed 5 V PDO 1.
 int pe_request_5v( pe_t *pe );
+
+// User limits (control panel D36): store a copy, then move a PPS target
+// that is outside the effective range to the inside (or to fixed 5 V when
+// nothing is left). The new target goes out as any other target.
+void pe_set_user_limits( pe_t *pe, const pps_user_t *u );
+
+// True when a flash erase or program step does not risk the PD timing
+// (control panel D42): Ready with nothing due, 100 ms after the last
+// PS_RDY, and 500 ms or more before a PPS keep-alive; or no PD source
+// (no capabilities since boot and 2 s or more with none).
+bool pe_flash_ok( const pe_t *pe, uint32_t now );
 
 // Ask for Source_Capabilities (Get_Source_Cap). The answer goes through the
 // same path as new capabilities: the present target is requested again.

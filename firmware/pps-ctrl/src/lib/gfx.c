@@ -126,6 +126,41 @@ uint8_t gfx_text_w( const char *s )
 	return (uint8_t)( strlen( s ) * FONT5X7_ADVANCE );
 }
 
+void gfx_text2( gfx_t *g, uint8_t x, uint8_t y, const char *s, bool on )
+{
+	int op = on ? OP_ON : OP_OFF;
+	int cx = x;
+	for ( ; *s && cx < GFX_W; s++, cx += 2 * FONT5X7_ADVANCE )
+	{
+		unsigned c = (unsigned char)*s;
+		if ( c < FONT5X7_FIRST || c >= FONT5X7_FIRST + FONT5X7_COUNT )
+			continue;
+		const uint8_t *glyph = &font5x7[( c - FONT5X7_FIRST ) * FONT5X7_COLS];
+		for ( int i = 0; i < FONT5X7_COLS; i++ )
+		{
+			// Each row bit becomes 2 rows.
+			uint32_t b = glyph[i], m = 0;
+			for ( int r = 0; r < 8; r++ )
+				if ( b & ( 1u << r ) )
+					m |= 3u << ( 2 * r );
+			column( g, cx + 2 * i, y, m, op );
+			column( g, cx + 2 * i + 1, y, m, op );
+		}
+	}
+}
+
+uint8_t gfx_text2_w( const char *s )
+{
+	return (uint8_t)( 2u * gfx_text_w( s ) );
+}
+
+void gfx_pointer( gfx_t *g, uint8_t x, uint8_t ymid )
+{
+	// Column i has the rows ymid - (3 - i) .. ymid + (3 - i).
+	for ( int i = 0; i < 4; i++ )
+		box( g, x + i, ymid - ( 3 - i ), 1, 2 * ( 3 - i ) + 1, OP_ON );
+}
+
 // Segments a-g as bits 0-6 (a top, b top right, c bottom right, d bottom,
 // e bottom left, f top left, g middle). 0: not a segment character.
 static uint8_t seg7_segs( char c )

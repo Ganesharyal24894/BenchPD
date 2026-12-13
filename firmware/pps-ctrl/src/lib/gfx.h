@@ -45,6 +45,14 @@ void gfx_clear( gfx_t *g ); // all off; marks only changed chunks
 void gfx_text( gfx_t *g, uint8_t x, uint8_t y, const char *s, bool on );
 uint8_t gfx_text_w( const char *s ); // 6 x characters
 
+// The same at 2x (each pixel 2 x 2): advance 12 px (control panel D47).
+void gfx_text2( gfx_t *g, uint8_t x, uint8_t y, const char *s, bool on );
+uint8_t gfx_text2_w( const char *s ); // 12 x characters
+
+// Focus pointer: a solid triangle 4 px wide and 7 px tall, tip to the
+// right, rows ymid - 3 .. ymid + 3 (control panel D45, D47).
+void gfx_pointer( gfx_t *g, uint8_t x, uint8_t ymid );
+
 // Draw s with the 7-seg font: 0-9, A, V and '.'. Advance 13 px (5 for
 // '.'); another character draws nothing and advances 13 px.
 void gfx_seg7( gfx_t *g, uint8_t x, uint8_t y, const char *s, bool on );

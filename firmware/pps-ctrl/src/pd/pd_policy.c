@@ -65,6 +65,90 @@ static void contract_pps( pd_contract_t *c, uint8_t pos, uint16_t mv, uint16_t m
 	c->rdo = pd_rdo_pps( pos, mv, ma );
 }
 
+// The target is c; a Request is due when it differs from the contract.
+static void set_target( pe_t *pe, const pd_contract_t *c )
+{
+	pe->target = *c;
+	pe->targetPending = !( pe->active.kind == c->kind && pe->active.rdo == c->rdo );
+}
+
+// Target fixed 5 V (PDO 1). No change when PDO 1 is not fixed 5 V.
+static void target_fixed5( pe_t *pe )
+{
+	pd_contract_t c;
+	if ( contract_fixed5( pe, &c ) )
+		set_target( pe, &c );
+}
+
+// True when a voltage of the effective range can carry PPS_MIN_MA.
+static bool eff_covered( const pe_t *pe, int32_t mv )
+{
+	return pd_pps_eff_max_ma( pe->pdo, pe->npdo, &pe->user, (uint16_t)mv ) >= PPS_MIN_MA;
+}
+
+// Keep a PPS target inside the effective range (control panel D36): mv
+// into the range, out of a gap toward the inside, then ma down to the
+// limit at mv (D3). No fit: fixed 5 V (D38). Every target change of a
+// limit or of new capabilities goes through here.
+static void limit_target( pe_t *pe )
+{
+	if ( pe->target.kind != CT_PPS || pe->npdo == 0 )
+		return;
+	pps_range_t r;
+	pd_pps_eff_range( pe->pdo, pe->npdo, &pe->user, &r );
+	if ( r.any )
+	{
+		int32_t mv = pe->target.mv;
+		int dir = -1; // in a gap inside the range: down first
+		if ( mv < r.minMv )
+		{
+			mv = r.minMv;
+			dir = 1;
+		}
+		else if ( mv > r.maxMv )
+			mv = r.maxMv;
+		int32_t m = mv;
+		while ( m >= r.minMv && m <= r.maxMv && !eff_covered( pe, m ) )
+			m += dir * (int32_t)PPS_STEP_MV;
+		if ( m < r.minMv || m > r.maxMv )
+		{
+			m = mv; // the other way
+			while ( m >= r.minMv && m <= r.maxMv && !eff_covered( pe, m ) )
+				m -= dir * (int32_t)PPS_STEP_MV;
+		}
+		if ( m >= r.minMv && m <= r.maxMv )
+		{
+			uint16_t ma = pe->target.ma;
+			uint16_t lim = pd_pps_eff_max_ma( pe->pdo, pe->npdo, &pe->user, (uint16_t)m );
+			lim = (uint16_t)( lim / PPS_STEP_MA * PPS_STEP_MA );
+			if ( ma > lim )
+				ma = lim;
+			if ( ma < PPS_MIN_MA )
+				ma = PPS_MIN_MA;
+			if ( m == pe->target.mv && ma == pe->target.ma )
+				return; // inside: no change
+			pd_sel_t sel;
+			pd_select_apdo( pe->pdo, pe->npdo, (uint16_t)m, ma, &sel );
+			if ( sel.result == SEL_OK && pe->rev >= PD_REV_30 )
+			{
+				pd_contract_t c;
+				contract_pps( &c, sel.pos, (uint16_t)m, ma );
+				set_target( pe, &c );
+				return;
+			}
+		}
+	}
+	target_fixed5( pe );
+}
+
+// True when a PPS contract is inside the effective range.
+static bool pps_inside( const pe_t *pe, const pd_contract_t *c )
+{
+	if ( c->kind != CT_PPS )
+		return true;
+	return c->ma <= pd_pps_eff_max_ma( pe->pdo, pe->npdo, &pe->user, c->mv );
+}
+
 // Go to the start state after a Hard Reset (PD32 9.2.4.9, 9.2.4.1). The
 // output goes back to 5 V: the target is the fixed PDO 1 again.
 static void to_default( pe_t *pe, uint32_t now )
@@ -203,9 +287,12 @@ static void on_caps( pe_t *pe, const pd_msg_t *m, uint32_t now )
 	if ( pe->srcCapResult == SCR_WAIT )
 		pe->srcCapResult = SCR_CAPS;
 
-	// Keep a PPS target only if it still fits the new capabilities.
+	// The target into the effective range of the new capabilities (D36),
+	// then keep a PPS target only if it fits them.
+	bool wasPps = pe->target.kind == CT_PPS;
+	limit_target( pe );
 	pd_contract_t want;
-	bool fallback = false;
+	bool fallback = wasPps && pe->target.kind != CT_PPS;
 	if ( pe->target.kind == CT_PPS )
 	{
 		pd_sel_t sel;
@@ -257,6 +344,7 @@ static void on_reject_or_wait( pe_t *pe, bool isWait, uint32_t now )
 			pe->target = pe->pending;
 			pe->targetPending = true;
 			pe->notBeforeMs = now + T_SINK_REQUEST_MS;
+			limit_target( pe ); // the limits can change during the Wait
 		}
 		else if ( pe->reqReason == REQ_KEEPALIVE )
 		{
@@ -272,6 +360,10 @@ static void on_reject_or_wait( pe_t *pe, bool isWait, uint32_t now )
 		{
 			pe->target = pe->active;
 			pe->targetPending = false;
+			// An active contract outside the limits (the Request that moved
+			// it inside got Reject): fixed 5 V, no Request loop (D36).
+			if ( !pps_inside( pe, &pe->active ) )
+				target_fixed5( pe );
 		}
 	}
 	if ( isWait )
@@ -547,6 +639,12 @@ void pe_init( pe_t *pe )
 	pe->rev = PD_REV_30;
 	pe->target.kind = CT_FIXED;
 	pe->target.pos = 1;
+	// User limits off with the defaults (control panel D41) until
+	// pe_set_user_limits().
+	pe->user.on = false;
+	pe->user.minMv = LIM_V_LO;
+	pe->user.maxMv = LIM_V_HI;
+	pe->user.maxMa = LIM_I_HI;
 }
 
 void pe_step( pe_t *pe, uint32_t now )
@@ -650,12 +748,51 @@ int pe_request_pps( pe_t *pe, uint16_t mv, uint16_t ma, pd_sel_t *sel )
 		return r;
 	if ( pe->rev < PD_REV_30 )
 		return PE_REQ_REV20; // PD32 Table 6.7: APDOs need Revision 3.x
+	// With the user limits on: outside the effective range (the charger
+	// range cut by the limits) gives SEL_LIMIT (control panel D36).
+	if ( pe->user.on && ma > pd_pps_eff_max_ma( pe->pdo, pe->npdo, &pe->user, mv ) )
+	{
+		sel->result = SEL_LIMIT;
+		return PE_REQ_REFUSED;
+	}
 	pd_select_apdo( pe->pdo, pe->npdo, mv, ma, sel );
 	if ( sel->result != SEL_OK )
 		return PE_REQ_REFUSED;
-	contract_pps( &pe->target, sel->pos, mv, ma );
+	pd_contract_t c;
+	contract_pps( &c, sel->pos, mv, ma );
+	if ( pe->active.kind == CT_PPS && pe->active.rdo == c.rdo )
+	{
+		// The active contract: no Request (control panel D34).
+		pe->target = pe->active;
+		pe->targetPending = false;
+		return PE_REQ_SAME;
+	}
+	pe->target = c;
 	pe->targetPending = true;
 	return PE_REQ_OK;
+}
+
+void pe_set_user_limits( pe_t *pe, const pps_user_t *u )
+{
+	pe->user = *u;
+	limit_target( pe );
+}
+
+bool pe_flash_ok( const pe_t *pe, uint32_t now )
+{
+	if ( pe->c.capsRx == 0 )
+		return ( pe->state == PE_WAIT_CAPS || pe->state == PE_DISCONNECTED ) &&
+			(uint32_t)( now - pe->stateMs ) >= 2000u;
+	if ( pe->state != PE_READY || pe->targetPending || pe->srcCapDue || pe->capsReqDue )
+		return false;
+	if ( (int32_t)( now - pe->notBeforeMs ) < 0 )
+		return false;
+	uint32_t since = now - pe->readyMs;
+	if ( since < 100u )
+		return false;
+	if ( pe->active.kind == CT_PPS && since + 500u > T_PPS_KEEPALIVE_MS )
+		return false;
+	return true;
 }
 
 int pe_request_5v( pe_t *pe )

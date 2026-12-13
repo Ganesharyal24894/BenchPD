@@ -226,8 +226,33 @@ static void test_boot_wrap( void )
 	CHECK( only( KEY_BOTH, KEV_LONG ) );
 }
 
+// keys_any_down(): debounced or candidate level (control panel D33).
+static void test_any_down( void )
+{
+	start( 0, 1000 );
+	hold( 0, 10 );
+	CHECK( !keys_any_down() );
+	hold( F, 1 ); // sampled: candidate level, not yet debounced
+	CHECK( keys_any_down() );
+	hold( F, 30 );
+	CHECK( keys_any_down() );
+	hold( 0, 1 ); // released: the candidate is up, the debounced level still down
+	CHECK( keys_any_down() );
+	hold( 0, 30 );
+	CHECK( !keys_any_down() );
+	// A bounce shorter than the debounce time: down while it lasts.
+	hold( B, 5 );
+	CHECK( keys_any_down() );
+	hold( 0, 30 );
+	CHECK( !keys_any_down() && s_nev == 1 );
+	// Keys held at boot: down.
+	start( B, 1000 );
+	CHECK( keys_any_down() );
+}
+
 int main( void )
 {
+	test_any_down();
 	test_debounce_short();
 	test_long_repeat();
 	test_both();

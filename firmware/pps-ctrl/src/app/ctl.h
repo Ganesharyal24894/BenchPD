@@ -29,6 +29,14 @@ int ctl_set_pps( uint32_t mvIn, uint32_t maIn, ctl_set_t *r );
 // pe_request_5v(). Return PE_REQ_*.
 int ctl_set_5v( void );
 
+// User limits (control panel D36): pe_set_user_limits(), then a save
+// (settings_save(); the flash write comes later, D42).
+void ctl_set_limits( const pps_user_t *u );
+// The same at boot, from the saved record: no save.
+void ctl_load_limits( const pps_user_t *u );
+// The user limits now in force.
+const pps_user_t *ctl_user_limits( void );
+
 // Scan: pe_request_src_caps(). Return PE_REQ_OK, PE_REQ_BUSY or
 // PE_REQ_NO_CAPS. The result shows in ctl_pe()->srcCapResult.
 int ctl_scan( void );

@@ -92,15 +92,30 @@ firmware never drives these lines high. The buttons use the internal
 pull-ups. With no display, the firmware works as before and looks for the
 display again each 2 s.
 
-Keys:
-- Home: short fwd or short back = next or previous menu item. Long fwd
-  (0.7 s) = open the item.
-- Set V/I: short press = 100 mV or 50 mA up (fwd) or down (back); hold =
-  repeat, faster after 2 s. Both keys briefly = switch between V and I.
-  Both keys held 1 s = home. The new set point goes to the charger 1 s
-  after the last change.
-- Scan charger: asks the charger for its PDOs and shows them. Short fwd or
-  short back = next or previous row. Long back = home.
+Keys (a long press is 0.7 s):
+- Home: short fwd or short back = next or previous menu item (Scan
+  charger, Set V/I, Limits). Long fwd = open the item.
+- Lists (Set V/I, Limits, the scan list): short fwd or short back = the
+  pointer to the next or previous row; the pointer wraps at the ends.
+  Long back = home.
+- Set V/I and Limits: long fwd on a value = edit it (the value shows in
+  a white box). In edit mode, short press = 100 mV or 50 mA up (fwd) or
+  down (back); hold = repeat, faster after 2 s. 2 s after the last key
+  the value is saved and the pointer comes back. A Set V/I value that
+  ends at its start value sends nothing.
+- Limits: long fwd on the first row switches the limits on or off at
+  once. The rows min V, max V and max I set the user limits (100 mV and
+  50 mA steps; min V is not above max V). The bottom line shows the
+  charger range with no floor and no limits.
+- Scan charger: asks the charger for its PDOs and shows them.
+
+User limits: when they are on, the board never requests a PPS set point
+outside them (from the panel, the terminal or after new charger
+capabilities). A lowered limit moves the present set point inside at
+once. Fixed 5 V is not limited. If nothing of the charger range is left,
+the board goes to fixed 5 V. Home then shows the cut range and an `L`
+tag. The limits are saved in the last 2 flash pages (0x0800F600 and
+0x0800F700) and loaded at each start; with no saved data they are off.
 
 A set point from the terminal (`set`, `5v`) also shows on the display.
 
@@ -142,6 +157,9 @@ command line after you push Enter (`> set 9.00 1.50`).
 | `status` | PDOs, contract, set point, counts, reset reason of this boot. |
 | `caps` | Decoded PDO list with the allowed set ranges. |
 | `help` | Command list. |
+| `limit` | User limits and the range now. |
+| `limit on`, `limit off` | Switch the user limits on or off (saved in flash). |
+| `limit <minV> <maxV> <maxA>` | Set the user limits, for example `limit 4.00 12.00 2.00` (the switch stays). min V rounds up to 20 mV, max V and max A round down to 20 mV and 50 mA. |
 
 `set` rounds the voltage to 20 mV and the current to 50 mA (nearest step,
 half step up). Then it chooses a PPS APDO that covers both values. If two
@@ -150,7 +168,10 @@ APDOs cover them, it uses the one with the lower maximum voltage.
 Replies:
 - `OK request PPS APDO<n> <V> <A>`: the Request goes out. `PD: PS_RDY.
   Contract: ...` follows when the charger has changed the output.
-- `REFUSED ...`: no Request goes out. VBUS does not change.
+- `OK already PPS APDO<n> <V> <A>. No Request sent.`: the set point is
+  the present contract.
+- `REFUSED ...`: no Request goes out. VBUS does not change. A set point
+  outside the user limits gives `REFUSED ...: outside the user limits ...`.
 - `PD: Reject. Contract stays: ...`: the charger refused. VBUS does not
   change.
 

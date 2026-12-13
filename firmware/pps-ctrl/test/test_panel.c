@@ -17,6 +17,7 @@
 #include "app/ctl.h"
 #include "app/panel.h"
 #include "app/view.h"
+#include "app/keys.h"
 #include "lib/gfx.h"
 #include "lib/out.h"
 #include "pd/pd_msg.h"
@@ -61,12 +62,22 @@ static void pass( void )
 	panel_step( stub_now );
 }
 
-// Passes for ms, one per ms.
+// Passes for ms, one per ms. The stub source answers a PPS keep-alive
+// at once; the keep-alive is not kept in the stub_tx record, so the
+// tests count only the other messages.
 static void run( uint32_t ms )
 {
 	for ( uint32_t i = 0; i < ms; i++ )
 	{
 		pass();
+		if ( s_pe.state == PE_WAIT_ACCEPT && s_pe.reqReason == REQ_KEEPALIVE )
+		{
+			stub_ntx--;
+			stub_rx_ctrl( PD_CTRL_ACCEPT );
+			step();
+			stub_rx_ctrl( PD_CTRL_PS_RDY );
+			step();
+		}
 		stub_now++;
 	}
 }
@@ -206,67 +217,116 @@ static bool menu_is( const char *label )
 	return said( box_eq( 0, 49, 128, 64 ), "menu row", row, 0 );
 }
 
-// Set V/I value at row y (V 1, I 24); sel: in the rounded box.
-static bool setvi_val( uint8_t y, const char *t, bool sel )
+// Set V/I (model A, render.c setvi_a()): value row k (0 = V at y 1, 1 = I
+// at y 24) with the pointer (focus, list mode) or the rounded box (focus,
+// edit mode).
+static bool sv_row( uint8_t k, const char *t, bool focus, bool edit )
 {
+	uint8_t y = k ? 24 : 1;
 	gfx_init( &s_want );
-	if ( sel )
-		gfx_fill_round( &s_want, 0, (uint8_t)( y - 1 ), (uint8_t)( gfx_seg7_w( t ) - 2 + 4 ), 23 );
-	gfx_seg7( &s_want, 2, y, t, !sel );
-	return said( box_eq( 0, y - 1, 72, y + 22 ), y == 1 ? "Set V/I V" : "Set V/I I", t, sel ? "selected" : 0 );
+	bool boxed = focus && edit;
+	if ( boxed )
+		gfx_fill_round( &s_want, 4, (uint8_t)( y - 1 ), (uint8_t)( gfx_seg7_w( t ) - 2 + 4 ), 23 );
+	else if ( focus )
+		gfx_pointer( &s_want, 0, (uint8_t)( y + 10 ) );
+	gfx_seg7( &s_want, 6, y, t, !boxed );
+	return said( box_eq( 0, y - 1, 79, y + 22 ), k ? "Set V/I I" : "Set V/I V", t,
+		boxed ? "edit" : focus ? "pointer" : 0 );
 }
-#define sv_v( t, sel ) setvi_val( 1, t, sel )
-#define sv_i( t, sel ) setvi_val( 24, t, sel )
+#define sv_v( t, f, e ) sv_row( 0, t, f, e )
+#define sv_i( t, f, e ) sv_row( 1, t, f, e )
 
-// Set V/I right column: title, range lines; the hint row.
-static bool setvi_side( const char *r1, const char *r2 )
+// Set V/I title, range line (y 48) and hint (y 56).
+static bool sv_side( const char *line, bool edit )
 {
+	const char *hint = edit ? "saves after 2 s" : "hold fwd: edit";
 	gfx_init( &s_want );
-	gfx_text( &s_want, 74, 8, "Set V/I", true );
-	gfx_text( &s_want, 74, 24, r1, true );
-	gfx_text( &s_want, 74, 34, r2, true );
-	gfx_text( &s_want, centre_ink( "both: V/I" ), 56, "both: V/I", true );
-	bool ok = box_eq( 74, 0, 128, 46 ) && box_eq( 0, 46, 128, 64 );
-	return said( ok, "Set V/I title, range and hint", r1, r2 );
+	gfx_text( &s_want, 80, 8, "Set V/I", true );
+	gfx_text( &s_want, centre_ink( line ), 48, line, true );
+	gfx_text( &s_want, centre_ink( hint ), 56, hint, true );
+	bool ok = box_eq( 79, 0, 128, 23 ) && box_eq( 0, 46, 128, 64 );
+	return said( ok, "Set V/I title, range line, hint", line, hint );
 }
 
-static void draw_heading( void )
+static void draw_heading( const char *t )
 {
 	gfx_init( &s_want );
 	gfx_fill_round( &s_want, 0, 0, 128, 10 );
-	gfx_text( &s_want, centre_ink( "Scan charger" ), 1, "Scan charger", false );
+	gfx_text( &s_want, centre_ink( t ), 1, t, false );
+}
+
+// Limits screen (render.c limits_a()), the whole frame.
+static bool limits_is( const char *sw, const char *minv, const char *maxv, const char *maxi, int focus, bool edit,
+	const char *ref )
+{
+	draw_heading( "Limits" );
+	const char *lab[4] = { "Limits", "min V", "max V", "max I" };
+	const char *val[4] = { sw, minv, maxv, maxi };
+	int y = 11;
+	for ( int k = 0; k < 4; k++ )
+	{
+		if ( k == focus )
+		{
+			int iw = gfx_text2_w( val[k] ) - 2, vx = 124 - iw + 1;
+			if ( edit )
+				gfx_fill_round( &s_want, (uint8_t)( vx - 2 ), (uint8_t)( y + 1 ), (uint8_t)( iw + 4 ), 16 );
+			else
+				gfx_pointer( &s_want, 0, (uint8_t)( y + 8 ) );
+			gfx_text( &s_want, 6, (uint8_t)( y + 5 ), lab[k], true );
+			gfx_text2( &s_want, (uint8_t)vx, (uint8_t)( y + 2 ), val[k], !edit );
+			y += 19;
+		}
+		else
+		{
+			gfx_text( &s_want, 6, (uint8_t)y, lab[k], true );
+			int iw = gfx_text_w( val[k] ) - 1;
+			gfx_text( &s_want, (uint8_t)( 124 - iw + 1 ), (uint8_t)y, val[k], true );
+			y += 8;
+		}
+	}
+	gfx_text( &s_want, centre_ink( ref ), 55, ref, true );
+	char what[64];
+	snprintf( what, sizeof( what ), "%s %s %s %s focus %d%s", sw, minv, maxv, maxi, focus, edit ? " edit" : "" );
+	return said( box_eq( 0, 0, 128, 64 ), "Limits", what, 0 );
 }
 
 // Scan screen with a status text.
 static bool scan_msg_is( const char *t )
 {
-	draw_heading();
+	draw_heading( "Scan charger" );
 	gfx_text( &s_want, centre_ink( t ), 33, t, true );
 	return said( box_eq( 0, 0, 128, 64 ), "scan status", t, 0 );
 }
 
-// Scan list: rows first .. first + 4 of n, and the scroll bar.
-static bool scan_list_is( const char *const *rows, int n, int first )
+// Scan list v3 (render.c scan_v3()): rows first .. first + 4 of n, the
+// pointer on focus, the scroll bar for more than 5 rows.
+static bool scan_list_is( const char *const *rows, int n, int focus, int first )
 {
-	draw_heading();
+	draw_heading( "Scan charger" );
+	int vis = 0;
 	for ( int k = 0; k < 5 && first + k < n; k++ )
 	{
-		gfx_fill( &s_want, 0, (uint8_t)( 18 + 8 * k + 2 ), 3, 3, true );
+		if ( first + k == focus )
+			gfx_pointer( &s_want, 0, (uint8_t)( 18 + 8 * k + 3 ) );
 		gfx_text( &s_want, 6, (uint8_t)( 18 + 8 * k ), rows[first + k], true );
+		vis++;
 	}
-	if ( n > 5 )
+	if ( vis < n )
 	{
 		for ( int y = 0; y < 40; y += 2 )
 			gfx_fill( &s_want, 126, (uint8_t)( 18 + y ), 1, 1, true );
-		int th = 40 * 5 / n;
+		int th = 40 * vis / n;
 		if ( th < 6 )
 			th = 6;
-		gfx_fill( &s_want, 125, (uint8_t)( 18 + ( 40 - th ) * first / ( n - 5 ) ), 3, (uint8_t)th, true );
+		gfx_fill( &s_want, 125, (uint8_t)( 18 + ( 40 - th ) * first / ( n - vis ) ), 3, (uint8_t)th, true );
 	}
-	return said( box_eq( 0, 0, 128, 64 ), "scan list from row", rows[first], 0 );
+	char what[32];
+	snprintf( what, sizeof( what ), "focus %d first %d", focus, first );
+	return said( box_eq( 0, 0, 128, 64 ), "scan list", what, 0 );
 }
 
-// The screen now: home (rule at y 23), Set V/I (title), scan (heading).
+// The screen now: home (rule at y 27), Set V/I (title), Limits and scan
+// (heading).
 static bool on_home( void )
 {
 	return gfx_get( panel_gfx(), 100, 27 ) && !gfx_get( panel_gfx(), 64, 0 );
@@ -275,30 +335,38 @@ static bool on_home( void )
 static bool on_setvi( void )
 {
 	gfx_init( &s_want );
-	gfx_text( &s_want, 74, 8, "Set V/I", true );
-	return box_eq( 74, 0, 128, 23 );
+	gfx_text( &s_want, 80, 8, "Set V/I", true );
+	return box_eq( 79, 0, 128, 23 );
 }
 
-static bool on_scan( void )
+static bool on_heading( const char *t )
 {
-	draw_heading();
+	draw_heading( t );
 	return box_eq( 0, 0, 128, 10 );
 }
+#define on_scan() on_heading( "Scan charger" )
+#define on_limits() on_heading( "Limits" )
 
-static void open_setvi( void )
+// Home menu: move to the item (short fwd), then open it (long fwd).
+static void open_item( const char *label )
 {
-	for ( int i = 0; i < 8 && !on_setvi(); i++ )
+	for ( int i = 0; i < 8; i++ )
 	{
 		gfx_init( &s_want );
-		char row[32] = "< Set V/I >";
+		char row[32];
+		snprintf( row, sizeof( row ), "< %s >", label );
 		gfx_text( &s_want, centre_adv( row ), 56, row, true );
 		if ( box_eq( 0, 49, 128, 64 ) )
+		{
 			key( KEY_FWD, KEV_LONG );
-		else
-			key( KEY_FWD, KEV_SHORT );
+			return;
+		}
+		key( KEY_FWD, KEV_SHORT );
 	}
-	CHECK( on_setvi() );
+	CHECK( !"menu item not found" );
 }
+#define open_setvi() open_item( "Set V/I" )
+#define open_limits() open_item( "Limits" )
 
 // No change: no chunk is drawn again.
 static bool no_redraw( void )
@@ -306,6 +374,27 @@ static bool no_redraw( void )
 	panel_gfx()->dirty = 0;
 	run( 50 );
 	return panel_gfx()->dirty == 0;
+}
+
+// Wait for the save of an edit (2 s after the last key event) and one
+// more pass, so a Request of the save goes out.
+static void save( void )
+{
+	run( PANEL_SAVE_MS + 2 );
+}
+
+// User limits from the shell.
+static void shell_limits( const char *values, bool on )
+{
+	char cmd[48];
+	snprintf( cmd, sizeof( cmd ), "limit %s", values );
+	console_exec( cmd );
+	console_exec( on ? "limit on" : "limit off" );
+	pass();
+	if ( s_pe.state == PE_WAIT_ACCEPT )
+		accept_and_ready();
+	panel_step( stub_now );
+	(void)take_text();
 }
 
 // ---------------------------------------------------------------- view
@@ -396,6 +485,30 @@ static void test_view( void )
 	(void)take_text();
 }
 
+// Step 4c view texts (D47): 19 characters are not cut.
+static void test_view_4c( void )
+{
+	char t[VIEW_MAX + 1];
+	pps_range_t r;
+	pd_pps_range( BENCH_PDO, 5, &r );
+	view_range_line( &r, t );
+	CHECK( strcmp( t, PPS_V_FLOOR_MV == 4000u ? "4.0-11.0V max 3.00A" : "3.3-11.0V max 3.00A" ) == 0 );
+	CHECK( strlen( t ) == 19 );
+	pd_pps_range( BENCH_PDO, 3, &r );
+	view_range_line( &r, t );
+	CHECK( strcmp( t, "no PPS" ) == 0 );
+	view_charger_line( BENCH_PDO, 5, t );
+	CHECK( strcmp( t, "PPS 3.3-11.0V 3.00A" ) == 0 );
+	view_charger_line( FULL_PDO, 7, t );
+	CHECK( strcmp( t, "PPS 3.3-21.0V 5.00A" ) == 0 && strlen( t ) == 19 );
+	view_charger_line( BENCH_PDO, 3, t );
+	CHECK( strcmp( t, "no PPS" ) == 0 );
+	pps_user_t u = { true, 4000, 12000, 2000 };
+	pd_pps_eff_range( BENCH_PDO, 5, &u, &r );
+	view_range_line( &r, t );
+	CHECK( strcmp( t, "4.0-11.0V max 2.00A" ) == 0 );
+}
+
 // ---------------------------------------------------------------- goldens
 
 #define FL_ANY  0 // both floors
@@ -413,7 +526,7 @@ static void g_own_9v( void )
 static void g_h4_side( void )
 {
 	g_own_9v();
-	key( KEY_FWD, KEV_SHORT ); // cursor on "Set V/I"
+	key( KEY_FWD, KEV_SHORT ); // menu on "Set V/I"
 }
 
 static void g_h4_scan( void )
@@ -421,19 +534,37 @@ static void g_h4_scan( void )
 	g_own_9v();
 }
 
-static void g_setvi_v( void )
+static void g_h4_limits( void )
+{
+	g_own_9v();
+	keys( KEY_FWD, KEV_SHORT, 2 ); // menu on "Limits"
+}
+
+static void g_sa_list_v( void )
 {
 	g_own_9v();
 	open_setvi();
 }
 
-static void g_setvi_i( void )
+static void g_sa_list_i( void )
 {
-	g_setvi_v();
-	key( KEY_BOTH, KEV_SHORT );
+	g_sa_list_v();
+	key( KEY_FWD, KEV_SHORT );
 }
 
-static void g_setvi_start( void )
+static void g_sa_edit_v( void )
+{
+	g_sa_list_v();
+	key( KEY_FWD, KEV_LONG );
+}
+
+static void g_sa_edit_i( void )
+{
+	g_sa_list_i();
+	key( KEY_FWD, KEV_LONG );
+}
+
+static void g_sa_start( void )
 {
 	start_5v();
 	open_setvi();
@@ -446,10 +577,16 @@ static void g_full_21v( void )
 	CHECK( s_pe.active.kind == CT_PPS && s_pe.active.mv == 21000 );
 }
 
-static void g_setvi_worst( void )
+static void g_sa_worst( void )
 {
 	g_full_21v();
 	open_setvi();
+}
+
+static void g_sa_edit21( void )
+{
+	g_sa_worst();
+	key( KEY_FWD, KEV_LONG );
 }
 
 static void g_home_worst( void )
@@ -476,90 +613,123 @@ static void g_home_waiting( void )
 	CHECK( s_pe.npdo == 0 );
 }
 
-// REFUSED (plan.md step 4b): PPS 9.00 V 1.50 A on the 7-PDO charger; Set
-// V/I to 15.00 V; before the commit the owner charger caps come and the
-// policy requests 9.00 V 1.50 A again; the commit gives PE_REQ_REFUSED.
-// The state block shows the active contract (PPS 9.00 V 1.50 A).
-static void refused_after_pps( void )
+// REFUSED at fixed 5 V (D18 normal case): on the 7-PDO charger at fixed
+// 5 V, edit V to 15.00 V; before the save the owner charger caps come
+// (fixed 5 V again); the save gives PE_REQ_REFUSED. The digits follow the
+// target: the D2 start value. Then home.
+static void g_home_refused( void )
+{
+	start_caps( FULL_PDO, 7 );
+	open_setvi();
+	key( KEY_FWD, KEV_LONG );
+	keys( KEY_FWD, KEV_SHORT, 100 );
+	CHECK( sv_v( "15.00V", true, true ) );
+	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
+	pass();
+	accept_and_ready();
+	int n = stub_ntx;
+	save();
+	CHECK( stub_ntx == n && s_pe.active.kind == CT_FIXED );
+	key( KEY_BACK, KEV_LONG );
+	(void)take_text();
+}
+
+// REFUSED with a PPS contract (plan step 4b): PPS 9.00 V 1.50 A on the
+// 7-PDO charger; edit V to 15.00 V; before the save the owner charger caps
+// come and the policy requests 9.00 V 1.50 A again; the save gives
+// PE_REQ_REFUSED. The state block shows the active PPS contract.
+static void g_home_refused_pps( void )
 {
 	start_caps( FULL_PDO, 7 );
 	shell_set( "set 9 1.5" );
 	open_setvi();
+	key( KEY_FWD, KEV_LONG );
 	keys( KEY_FWD, KEV_SHORT, 60 );
-	CHECK( sv_v( "15.00V", true ) );
-	key( KEY_BOTH, KEV_LONG ); // home, the edit stays open
+	CHECK( sv_v( "15.00V", true, true ) );
 	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
 	pass();
 	CHECK( last_tx()->obj[0] == 0x5103841Eu ); // 9.00 V 1.50 A on APDO 5
 	accept_and_ready();
 	int n = stub_ntx;
-	run( PANEL_COMMIT_MS + 2 );
+	save();
 	CHECK( stub_ntx == n && s_pe.active.mv == 9000 && s_pe.target.mv == 9000 );
+	key( KEY_BACK, KEV_LONG );
 	CHECK( state_is( "REFUSED", "9.00V", "1.50A" ) && home_v( "9.00V" ) && home_i( "1.50A" ) );
 	(void)take_text();
 }
 
-// REFUSED at fixed 5 V (the canvas frame, D18 normal case): on the 7-PDO
-// charger at fixed 5 V, Set V/I to 15.00 V; the owner charger caps come
-// (fixed 5 V again); the commit gives PE_REQ_REFUSED. The digits follow
-// the target: the D2 start value.
-static void g_home_refused( void )
-{
-	start_caps( FULL_PDO, 7 );
-	open_setvi();
-	keys( KEY_FWD, KEV_SHORT, 100 );
-	CHECK( sv_v( "15.00V", true ) );
-	key( KEY_BOTH, KEV_LONG );
-	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
-	pass();
-	accept_and_ready();
-	int n = stub_ntx;
-	run( PANEL_COMMIT_MS + 2 );
-	CHECK( stub_ntx == n && s_pe.active.kind == CT_FIXED );
-	(void)take_text();
-}
-
-// After a refusal a new edit is open (home before its commit): REFUSED
-// stays until that commit, and the digits show the edit. Not a golden
-// (a corner case); a behaviour test.
-static void test_refused_then_edit( void )
-{
-	g_home_refused();
-	CHECK( state_is( "REFUSED", "5.00V", "3.00A" ) && home_v( "5.00V" ) && home_i( "1.00A" ) );
-	int n = stub_ntx;
-	open_setvi();
-	keys( KEY_FWD, KEV_SHORT, 40 ); // 9.00 V
-	key( KEY_BOTH, KEV_SHORT );
-	keys( KEY_FWD, KEV_SHORT, 10 ); // 1.50 A
-	key( KEY_BOTH, KEV_LONG );
-	CHECK( state_is( "REFUSED", "5.00V", "3.00A" ) && home_v( "9.00V" ) && home_i( "1.50A" ) );
-	CHECK( stub_ntx == n );
-	run( PANEL_COMMIT_MS + 2 );
-	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 5, 9000, 1500 ) );
-	accept_and_ready();
-	panel_step( stub_now );
-	CHECK( state_is( "PPS OK", "9.00V", "1.50A" ) );
-	(void)take_text();
-}
-
-// Pending: active 9.00 V, the panel commit of 10.00 V sent, no PS_RDY yet.
+// Pending: active 9.00 V, the saved 10.00 V Request sent, no PS_RDY yet.
 static void g_home_pending( void )
 {
 	g_own_9v();
 	open_setvi();
+	key( KEY_FWD, KEV_LONG );
 	keys( KEY_FWD, KEV_SHORT, 10 );
-	key( KEY_BOTH, KEV_LONG );
 	int n = stub_ntx;
-	for ( int i = 0; i < 2 * (int)PANEL_COMMIT_MS && stub_ntx == n; i++ )
+	for ( int i = 0; i < 2 * (int)PANEL_SAVE_MS && stub_ntx == n; i++ )
 		run( 1 );
 	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 5, 10000, 1500 ) );
 	CHECK( s_pe.state == PE_WAIT_ACCEPT && s_pe.targetPending && s_pe.active.mv == 9000 );
+	key( KEY_BACK, KEV_LONG );
 }
 
-static void g_setvi_nopps( void )
+static void g_sa_nopps( void )
 {
 	start_caps( BENCH_PDO, 3 );
 	open_setvi();
+}
+
+// Limits on 4.00 V - 12.00 V, max 2.00 A, PPS 9.00 V 1.50 A (inside).
+static void g_limited( void )
+{
+	g_own_9v();
+	shell_limits( "4 12 2", true );
+	CHECK( s_pe.user.on && s_pe.active.mv == 9000 && !s_pe.targetPending );
+}
+
+static void g_home_limited( void )
+{
+	g_limited();
+	key( KEY_FWD, KEV_SHORT );
+}
+
+static void g_sa_limited( void )
+{
+	g_limited();
+	open_setvi();
+}
+
+// D38: min V above the charger maximum: fixed 5 V, range "no PPS", tag.
+static void g_home_limited_empty( void )
+{
+	start_5v();
+	shell_limits( "12 21 5", true );
+	keys( KEY_FWD, KEV_SHORT, 2 );
+	CHECK( s_pe.active.kind == CT_FIXED );
+}
+
+static void g_la( bool on, int focus, bool edit )
+{
+	start_5v();
+	shell_limits( "4 12 2", on );
+	open_limits();
+	keys( KEY_FWD, KEV_SHORT, focus );
+	if ( edit )
+		key( KEY_FWD, KEV_LONG );
+}
+static void g_la_on( void ) { g_la( true, 0, false ); }
+static void g_la_off( void ) { g_la( false, 0, false ); }
+static void g_la_list_minv( void ) { g_la( true, 1, false ); }
+static void g_la_list_maxv( void ) { g_la( true, 2, false ); }
+static void g_la_list_maxi( void ) { g_la( true, 3, false ); }
+static void g_la_edit_maxv( void ) { g_la( true, 2, true ); }
+static void g_la_edit_maxi( void ) { g_la( true, 3, true ); }
+
+static void g_la_nopps( void )
+{
+	start_caps( BENCH_PDO, 3 );
+	shell_limits( "4 12 2", true );
+	open_limits();
 }
 
 static void g_scanning( void )
@@ -589,10 +759,11 @@ static void g_scan_full( void )
 	panel_step( stub_now );
 }
 
+// Short back on row 1: the pointer wraps to row 7 (rows 3-7 show).
 static void g_scan_full_end( void )
 {
 	g_scan_full();
-	keys( KEY_FWD, KEV_SHORT, 2 );
+	key( KEY_BACK, KEV_SHORT );
 }
 
 static void g_scan_noanswer( void )
@@ -632,37 +803,56 @@ typedef struct
 
 // All frames in test/golden/ (test_golden_files() checks the folder).
 static const golden_t s_golden[] = {
-	// Canvas frames (floor 4000) and their floor 0 twins.
+	// Home (H4) with the floor range: canvas frames and floor 0 twins.
 	{ "home-h4-side-state-one-row", FL_4000, g_h4_side },
 	{ "home-h4-side-state-one-row-f0", FL_0, g_h4_side },
 	{ "home-h4-cursor-scan", FL_4000, g_h4_scan },
 	{ "home-h4-cursor-scan-f0", FL_0, g_h4_scan },
-	{ "setvi-v-selected-rounded", FL_4000, g_setvi_v },
-	{ "setvi-v-selected-rounded-f0", FL_0, g_setvi_v },
-	{ "setvi-i-selected", FL_4000, g_setvi_i },
-	{ "setvi-i-selected-f0", FL_0, g_setvi_i },
-	{ "setvi-start-5v", FL_4000, g_setvi_start },
-	{ "setvi-start-5v-f0", FL_0, g_setvi_start },
-	{ "setvi-worst-21v", FL_4000, g_setvi_worst },
-	{ "setvi-worst-21v-f0", FL_0, g_setvi_worst },
-	// H4 home states (golden-only frames).
-	{ "home-h4-waiting", FL_ANY, g_home_waiting },
+	{ "home-h4-cursor-limits", FL_4000, g_h4_limits },
+	{ "home-h4-cursor-limits-f0", FL_0, g_h4_limits },
 	{ "home-h4-5v-fixed", FL_4000, g_home_fixed },
 	{ "home-h4-5v-fixed-f0", FL_0, g_home_fixed },
 	{ "home-h4-refused", FL_4000, g_home_refused },
 	{ "home-h4-refused-f0", FL_0, g_home_refused },
-	{ "home-h4-refused-pps", FL_4000, refused_after_pps },
-	{ "home-h4-refused-pps-f0", FL_0, refused_after_pps },
+	{ "home-h4-refused-pps", FL_4000, g_home_refused_pps },
+	{ "home-h4-refused-pps-f0", FL_0, g_home_refused_pps },
 	{ "home-h4-pending", FL_4000, g_home_pending },
 	{ "home-h4-pending-f0", FL_0, g_home_pending },
 	{ "home-h4-worst-21v", FL_4000, g_home_worst },
 	{ "home-h4-worst-21v-f0", FL_0, g_home_worst },
-	{ "setvi-no-pps", FL_ANY, g_setvi_nopps },
-	// Scan frames (canvas, no range text).
+	// Set V/I, model A.
+	{ "setvi-a-list-v", FL_4000, g_sa_list_v },
+	{ "setvi-a-list-v-f0", FL_0, g_sa_list_v },
+	{ "setvi-a-list-i", FL_4000, g_sa_list_i },
+	{ "setvi-a-list-i-f0", FL_0, g_sa_list_i },
+	{ "setvi-a-edit-v", FL_4000, g_sa_edit_v },
+	{ "setvi-a-edit-v-f0", FL_0, g_sa_edit_v },
+	{ "setvi-a-edit-i", FL_4000, g_sa_edit_i },
+	{ "setvi-a-edit-i-f0", FL_0, g_sa_edit_i },
+	{ "setvi-a-start-5v", FL_4000, g_sa_start },
+	{ "setvi-a-start-5v-f0", FL_0, g_sa_start },
+	{ "setvi-a-worst-21v", FL_4000, g_sa_worst },
+	{ "setvi-a-worst-21v-f0", FL_0, g_sa_worst },
+	{ "setvi-a-edit-21v", FL_4000, g_sa_edit21 },
+	{ "setvi-a-edit-21v-f0", FL_0, g_sa_edit21 },
+	// Both floors (no floor-dependent text).
+	{ "home-h4-waiting", FL_ANY, g_home_waiting },
+	{ "home-h4-limited", FL_ANY, g_home_limited },
+	{ "home-h4-limited-empty", FL_ANY, g_home_limited_empty },
+	{ "setvi-a-no-pps", FL_ANY, g_sa_nopps },
+	{ "setvi-a-limited", FL_ANY, g_sa_limited },
+	{ "limits-a-onoff-on", FL_ANY, g_la_on },
+	{ "limits-a-onoff-off", FL_ANY, g_la_off },
+	{ "limits-a-list-minv", FL_ANY, g_la_list_minv },
+	{ "limits-a-list-maxv", FL_ANY, g_la_list_maxv },
+	{ "limits-a-list-maxi", FL_ANY, g_la_list_maxi },
+	{ "limits-a-edit-maxv", FL_ANY, g_la_edit_maxv },
+	{ "limits-a-edit-maxi", FL_ANY, g_la_edit_maxi },
+	{ "limits-a-no-pps", FL_ANY, g_la_nopps },
+	{ "scan-v3-owner-5-pdos", FL_ANY, g_scan_own },
+	{ "scan-v3-full-7-pdos", FL_ANY, g_scan_full },
+	{ "scan-v3-full-7-pdos-end", FL_ANY, g_scan_full_end },
 	{ "scan-scanning", FL_ANY, g_scanning },
-	{ "scan-owner-5-pdos", FL_ANY, g_scan_own },
-	{ "scan-full-7-pdos", FL_ANY, g_scan_full },
-	{ "scan-full-7-pdos-end", FL_ANY, g_scan_full_end },
 	{ "scan-no-answer", FL_ANY, g_scan_noanswer },
 	{ "scan-not-supported", FL_ANY, g_scan_notsup },
 	{ "scan-waiting", FL_ANY, g_scan_waiting },
@@ -733,9 +923,9 @@ static void test_goldens( void )
 		CHECK( golden_eq( s_golden[i].id ) );
 		compared++;
 	}
-	// 9 frames for both floors, 11 per floor.
+	// 20 frames for both floors, 15 per floor.
 	if ( PPS_V_FLOOR_MV == 0u || PPS_V_FLOOR_MV == 4000u )
-		CHECK( compared == 20 );
+		CHECK( compared == 35 );
 	printf( "golden frames compared: %d (floor %u)\n", compared, (unsigned)PPS_V_FLOOR_MV );
 	(void)take_text();
 }
@@ -779,16 +969,15 @@ static void test_home_menu( void )
 	CHECK( menu_is( "Scan charger" ) );
 	CHECK( no_redraw() );
 
-	// One menu row: next, next (the test item), wrap; previous wraps.
-	key( KEY_FWD, KEV_SHORT );
-	CHECK( menu_is( "Set V/I" ) );
-	key( KEY_FWD, KEV_SHORT );
-	CHECK( menu_is( "Test item" ) );
-	key( KEY_FWD, KEV_SHORT );
-	CHECK( menu_is( "Scan charger" ) );
+	// One menu row: next through the 4 items of the test build, wrap.
+	const char *items[] = { "Set V/I", "Limits", "Test item", "Scan charger" };
+	for ( int i = 0; i < 4; i++ )
+	{
+		key( KEY_FWD, KEV_SHORT );
+		CHECK( menu_is( items[i] ) );
+	}
 	key( KEY_BACK, KEV_SHORT );
 	CHECK( menu_is( "Test item" ) );
-	// Only the menu row changed.
 	CHECK( state_is( "5V fixed", "5.00V", "3.00A" ) && home_v( "5.00V" ) );
 	// A repeat, a both-keys event and a long back do nothing here.
 	key( KEY_FWD, KEV_REPEAT );
@@ -802,7 +991,7 @@ static void test_home_menu( void )
 	key( KEY_FWD, KEV_LONG );
 	CHECK( s_testOpened == 1 );
 
-	// A shell set point shows on home (no open edit).
+	// A shell set point shows on home.
 	shell_set( "set 9 1.5" );
 	CHECK( state_is( "PPS OK", "9.00V", "1.50A" ) && home_v( "9.00V" ) && home_i( "1.50A" ) );
 	shell_set( "5v" );
@@ -810,150 +999,215 @@ static void test_home_menu( void )
 	(void)take_text();
 }
 
-static void test_setvi( void )
+// Set V/I list mode (model A, D32).
+static void test_setvi_list( void )
+{
+	start_5v();
+	open_setvi();
+	CHECK( on_setvi() && sv_v( "5.00V", true, false ) && sv_i( "1.00A", false, false ) );
+	CHECK( sv_side( PPS_V_FLOOR_MV == 4000u ? "4.0-11.0V max 3.00A" : "3.3-11.0V max 3.00A", false ) );
+	CHECK( no_redraw() );
+	// Short fwd/back move the pointer; it wraps at both ends.
+	key( KEY_FWD, KEV_SHORT );
+	CHECK( sv_v( "5.00V", false, false ) && sv_i( "1.00A", true, false ) );
+	key( KEY_FWD, KEV_SHORT ); // I -> V
+	CHECK( sv_v( "5.00V", true, false ) );
+	key( KEY_BACK, KEV_SHORT ); // V -> I
+	CHECK( sv_i( "1.00A", true, false ) );
+	key( KEY_BACK, KEV_SHORT );
+	CHECK( sv_v( "5.00V", true, false ) );
+	// Repeat and both keys do nothing; nothing is sent.
+	int n = stub_ntx;
+	keys( KEY_FWD, KEV_REPEAT, 5 );
+	key( KEY_BOTH, KEV_SHORT );
+	key( KEY_BOTH, KEV_LONG );
+	run( 3000 );
+	CHECK( sv_v( "5.00V", true, false ) && stub_ntx == n );
+	// Hold back: home, menu on "Set V/I".
+	key( KEY_BACK, KEV_LONG );
+	CHECK( on_home() && menu_is( "Set V/I" ) );
+	// Each open starts on V in list mode.
+	key( KEY_FWD, KEV_LONG );
+	key( KEY_FWD, KEV_SHORT );
+	key( KEY_BACK, KEV_LONG );
+	key( KEY_FWD, KEV_LONG );
+	CHECK( sv_v( "5.00V", true, false ) );
+	(void)take_text();
+}
+
+// Set V/I edit mode: steps, clamps, the 2 s save (D32, D33, D34).
+static void test_setvi_edit( void )
 {
 	char t[VIEW_MAX + 1];
 	start_5v();
 	open_setvi();
-	CHECK( sv_v( "5.00V", true ) && sv_i( "1.00A", false ) );
-	CHECK( setvi_side( OWN_R1, "max 3.00A" ) );
+	key( KEY_FWD, KEV_LONG ); // edit V
+	CHECK( sv_v( "5.00V", true, true ) && sv_side( PPS_V_FLOOR_MV == 4000u ? "4.0-11.0V max 3.00A" : "3.3-11.0V max 3.00A", true ) );
 	CHECK( no_redraw() );
 
-	// One step up; no Request before 1 s, one Request after 1 s.
+	// One step up; the save at 2000 ms after the last key event, not 1999.
 	int n = stub_ntx;
 	key( KEY_FWD, KEV_SHORT );
-	CHECK( sv_v( "5.10V", true ) );
-	run( PANEL_COMMIT_MS ); // to 999 ms after the change
-	CHECK( stub_ntx == n && !s_pe.targetPending );
-	run( 1 ); // 1000 ms: ctl_set_pps()
-	CHECK( stub_ntx == n && s_pe.targetPending );
-	run( 1 ); // the Request goes in the next policy step
+	CHECK( sv_v( "5.10V", true, true ) );
+	run( PANEL_SAVE_MS ); // to 1999 ms
+	CHECK( stub_ntx == n && !s_pe.targetPending && sv_v( "5.10V", true, true ) );
+	run( 1 ); // 2000 ms: the save
+	CHECK( s_pe.targetPending && sv_v( "5.10V", true, false ) ); // list mode, pointer on V
+	run( 1 );
 	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 4, 5100, 1000 ) );
 	accept_and_ready();
-	run( 2000 );
-	CHECK( stub_ntx == n + 1 );
-	CHECK( s_pe.active.kind == CT_PPS && s_pe.active.mv == 5100 && s_pe.active.ma == 1000 );
+	run( 3000 );
+	CHECK( stub_ntx == n + 1 && s_pe.active.mv == 5100 );
 
-	// Repeat ticks and short presses: the commit time restarts at each
-	// change; one Request for the last value.
+	// Short presses and repeat ticks: the timer restarts at each one.
 	n = stub_ntx;
+	key( KEY_FWD, KEV_LONG );
 	keys( KEY_FWD, KEV_REPEAT, 5 );
-	run( 500 );
+	run( 1500 );
 	keys( KEY_BACK, KEV_SHORT, 2 );
-	run( 500 );
-	CHECK( stub_ntx == n );
-	CHECK( sv_v( "5.40V", true ) );
-	run( 502 ); // the Request goes in the last pass
+	run( 1500 );
+	CHECK( stub_ntx == n && sv_v( "5.40V", true, true ) );
+	// A long press does nothing in edit mode (long back is not home).
+	key( KEY_BACK, KEV_LONG );
+	key( KEY_FWD, KEV_LONG );
+	key( KEY_BOTH, KEV_SHORT );
+	CHECK( on_setvi() && sv_v( "5.40V", true, true ) );
+	key( KEY_FWD, KEV_SHORT ); // restart the timer
+	key( KEY_BACK, KEV_SHORT );
+	run( PANEL_SAVE_MS + 2 );
 	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 4, 5400, 1000 ) );
 	accept_and_ready();
 
-	// Both keys briefly: current selected. Clamp at 1.00 A and at the
-	// limit of the APDO (3.00 A at 5.40 V).
-	key( KEY_BOTH, KEV_SHORT );
-	CHECK( sv_v( "5.40V", false ) && sv_i( "1.00A", true ) );
+	// I: clamp at 1.00 A and at the APDO limit (3.00 A at 5.40 V).
+	key( KEY_FWD, KEV_SHORT ); // pointer on I
+	key( KEY_FWD, KEV_LONG );
 	key( KEY_BACK, KEV_SHORT );
-	CHECK( sv_i( "1.00A", true ) );
+	CHECK( sv_i( "1.00A", true, true ) );
 	keys( KEY_FWD, KEV_REPEAT, 60 );
-	CHECK( sv_i( "3.00A", true ) );
+	CHECK( sv_i( "3.00A", true, true ) );
+	save();
+	CHECK( sv_i( "3.00A", true, false ) ); // the pointer stays on I
+	accept_and_ready();
 
-	// Voltage up to 5.90 V keeps 3.00 A; the next step (APDO 5 only) cuts
-	// the current to 2.75 A (D3).
-	key( KEY_BOTH, KEV_SHORT );
+	// V up to 5.90 V keeps 3.00 A; the next step cuts it to 2.75 A (D3).
+	key( KEY_FWD, KEV_SHORT ); // pointer on V
+	key( KEY_FWD, KEV_LONG );
 	keys( KEY_FWD, KEV_SHORT, 5 );
-	CHECK( sv_v( "5.90V", true ) && sv_i( "3.00A", false ) );
+	CHECK( sv_v( "5.90V", true, true ) && sv_i( "3.00A", false, true ) );
 	key( KEY_FWD, KEV_SHORT );
-	CHECK( sv_v( "6.00V", true ) && sv_i( "2.75A", false ) );
-	// Down again: the current stays at 2.75 A.
+	CHECK( sv_v( "6.00V", true, true ) && sv_i( "2.75A", false, true ) );
 	key( KEY_BACK, KEV_SHORT );
-	CHECK( sv_v( "5.90V", true ) && sv_i( "2.75A", false ) );
-
+	CHECK( sv_v( "5.90V", true, true ) && sv_i( "2.75A", false, true ) );
 	// Clamp at both ends of the range.
 	keys( KEY_FWD, KEV_REPEAT, 100 );
-	CHECK( sv_v( "11.00V", true ) );
+	CHECK( sv_v( "11.00V", true, true ) );
 	keys( KEY_BACK, KEV_REPEAT, 100 );
 	view_volts( MIN_MV, t );
-	CHECK( sv_v( t, true ) );
-	key( KEY_BACK, KEV_SHORT );
-	CHECK( sv_v( t, true ) );
+	CHECK( sv_v( t, true, true ) );
 	n = stub_ntx;
-	run( PANEL_COMMIT_MS + 2 );
+	save();
 	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 4, MIN_MV, 2750 ) );
 	accept_and_ready();
-	// A press at the end of the range changes nothing: no Request.
-	n = stub_ntx;
-	key( KEY_BACK, KEV_SHORT );
-	run( 2 * PANEL_COMMIT_MS );
-	CHECK( stub_ntx == n );
 
-	// A long press of one key does nothing here (D1); both held: home.
+	// An edit with no step sends nothing.
+	n = stub_ntx;
 	key( KEY_FWD, KEV_LONG );
+	save();
+	CHECK( stub_ntx == n && !s_pe.targetPending );
+	// An edit that ends at its start value sends nothing (D34).
+	key( KEY_FWD, KEV_LONG );
+	keys( KEY_FWD, KEV_SHORT, 3 );
+	keys( KEY_BACK, KEV_SHORT, 3 );
+	save();
+	CHECK( stub_ntx == n && !s_pe.targetPending );
+	// Hold back in list mode: home.
 	key( KEY_BACK, KEV_LONG );
-	CHECK( on_setvi() );
-	key( KEY_BOTH, KEV_LONG );
-	CHECK( on_home() && state_is( "PPS OK", t, "2.75A" ) );
-	CHECK( home_v( t ) && home_i( "2.75A" ) && menu_is( "Set V/I" ) );
+	CHECK( on_home() && state_is( "PPS OK", t, "2.75A" ) && home_v( t ) && home_i( "2.75A" ) );
+	(void)take_text();
+
+	// From fixed 5 V: one step up and one down, then 2 s: no Request, the
+	// fixed contract stays (owner, D34).
+	start_5v();
+	n = stub_ntx;
+	open_setvi();
+	key( KEY_FWD, KEV_LONG );
+	key( KEY_FWD, KEV_SHORT );
+	key( KEY_BACK, KEV_SHORT );
+	save();
+	run( 100 );
+	CHECK( stub_ntx == n && s_pe.active.kind == CT_FIXED && !s_pe.targetPending );
+
+	// An end value equal to the active contract (but not the start value):
+	// PE_REQ_SAME, no Request, a pending target is cancelled.
+	g_own_9v();
+	stub_txOk = false; // Rp = SinkTxNG: the target waits
+	console_exec( "set 9.2 1.5" ); // target 9.20 V, not sent yet
+	open_setvi(); // the panel shows the target
+	CHECK( sv_v( "9.20V", true, false ) );
+	n = stub_ntx;
+	key( KEY_FWD, KEV_LONG );
+	keys( KEY_BACK, KEV_SHORT, 2 ); // 9.00 V = the active contract
+	save();
+	CHECK( stub_ntx == n && !s_pe.targetPending && s_pe.target.mv == 9000 );
+	stub_txOk = true;
+	run( 100 );
+	CHECK( stub_ntx == n && s_pe.active.mv == 9000 );
 	(void)take_text();
 }
 
+// The save at a busy policy, REFUSED on home, no PPS range.
 static void test_setvi_commit( void )
 {
-	// BUSY at the commit time: the commit goes in a later pass. The open
-	// edit stays on the screen while a shell request runs.
+	// BUSY at the save: the commit goes in a later pass, also after the
+	// user went home.
 	start_5v();
 	open_setvi();
-	key( KEY_FWD, KEV_SHORT );
-	key( KEY_FWD, KEV_SHORT );
-	run( PANEL_COMMIT_MS - 1 );
+	key( KEY_FWD, KEV_LONG );
+	keys( KEY_FWD, KEV_SHORT, 2 );
+	run( PANEL_SAVE_MS - 1 );
 	console_exec( "set 9 1.5" );
 	step();
 	CHECK( s_pe.state == PE_WAIT_ACCEPT );
 	int n = stub_ntx;
-	run( 3 ); // commit due: BUSY
-	CHECK( stub_ntx == n && sv_v( "5.20V", true ) );
+	run( 3 ); // the save: BUSY
+	CHECK( stub_ntx == n && sv_v( "5.20V", true, false ) );
+	key( KEY_BACK, KEV_LONG );
+	CHECK( on_home() && home_v( "5.20V" ) ); // the saved value waits
 	accept_and_ready();
 	CHECK( s_pe.active.mv == 9000 );
-	panel_step( stub_now ); // commit now accepted
+	panel_step( stub_now ); // the commit is accepted now
 	step();
 	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 4, 5200, 1000 ) );
 	accept_and_ready();
-	key( KEY_BOTH, KEV_LONG );
 	panel_step( stub_now );
 	CHECK( state_is( "PPS OK", "5.20V", "1.00A" ) );
 
-	// The edit stays open after the user leaves Set V/I before the commit.
+	// REFUSED shows on home: the charger drops its APDOs before the save.
 	open_setvi();
+	key( KEY_FWD, KEV_LONG );
 	key( KEY_FWD, KEV_SHORT );
-	key( KEY_BOTH, KEV_LONG );
-	CHECK( on_home() && home_v( "5.30V" ) );
-	n = stub_ntx;
-	run( PANEL_COMMIT_MS + 2 );
-	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 4, 5300, 1000 ) );
-	accept_and_ready();
-
-	// REFUSED shows on home: the charger drops its APDOs before the commit.
-	open_setvi();
-	key( KEY_FWD, KEV_SHORT );
-	key( KEY_BOTH, KEV_LONG );
 	give_caps( BENCH_PDO, 3, BENCH_CAPS_HDR );
 	pass();
 	accept_and_ready();
 	CHECK( s_pe.active.kind == CT_FIXED );
 	n = stub_ntx;
-	run( PANEL_COMMIT_MS + 2 );
+	save();
 	CHECK( stub_ntx == n );
+	key( KEY_BACK, KEV_LONG );
 	CHECK( state_is( "REFUSED", "5.00V", "3.00A" ) && home_range( "no PPS", "" ) );
 	run( 3000 );
 	CHECK( state_is( "REFUSED", "5.00V", "3.00A" ) );
 	CHECK( no_redraw() );
 	// With no PPS range the set point does not move.
 	open_setvi();
-	CHECK( setvi_side( "no PPS", "" ) );
+	CHECK( sv_side( "no PPS", false ) );
+	key( KEY_FWD, KEV_LONG );
 	key( KEY_FWD, KEV_SHORT );
-	CHECK( sv_v( "5.00V", true ) );
-	run( 2 * PANEL_COMMIT_MS );
+	CHECK( sv_v( "5.00V", true, true ) );
+	save();
 	CHECK( stub_ntx == n );
 	// New capabilities end the REFUSED text.
-	key( KEY_BOTH, KEV_LONG );
+	key( KEY_BACK, KEV_LONG );
 	CHECK( state_is( "REFUSED", "5.00V", "3.00A" ) );
 	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
 	pass();
@@ -970,124 +1224,330 @@ static void test_gap( void )
 	static const uint32_t caps[3] = { 0x0801912cu, 0xc076213cu, 0xc0dc5a28u };
 	start_caps( caps, 3 );
 	open_setvi();
-	key( KEY_BOTH, KEV_SHORT );
-	keys( KEY_FWD, KEV_SHORT, 20 ); // 2.00 A
-	key( KEY_BOTH, KEV_SHORT );
-	keys( KEY_FWD, KEV_SHORT, 9 );
-	CHECK( sv_v( "5.90V", true ) && sv_i( "2.00A", false ) );
 	key( KEY_FWD, KEV_SHORT );
-	CHECK( sv_v( "9.00V", true ) && sv_i( "2.00A", false ) );
+	key( KEY_FWD, KEV_LONG );
+	keys( KEY_FWD, KEV_SHORT, 20 ); // 2.00 A
+	save();
+	accept_and_ready();
+	key( KEY_FWD, KEV_SHORT );
+	key( KEY_FWD, KEV_LONG );
+	keys( KEY_FWD, KEV_SHORT, 9 );
+	CHECK( sv_v( "5.90V", true, true ) && sv_i( "2.00A", false, true ) );
+	key( KEY_FWD, KEV_SHORT );
+	CHECK( sv_v( "9.00V", true, true ) && sv_i( "2.00A", false, true ) );
 	key( KEY_BACK, KEV_SHORT );
-	CHECK( sv_v( "5.90V", true ) );
+	CHECK( sv_v( "5.90V", true, true ) );
 	int n = stub_ntx;
-	run( PANEL_COMMIT_MS + 2 );
+	save();
 	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 2, 5900, 2000 ) );
 	accept_and_ready();
 	(void)take_text();
 }
 
-// The plan.md step 4b REFUSED path: the state shows the active PPS
-// contract.
-static void test_refused_pps( void )
+// Limits screen (D32, D35, D36, D39).
+static void test_limits( void )
 {
-	refused_after_pps();
-}
+	g_own_9v();
+	CHECK( !s_pe.user.on );
+	open_limits();
+	char lo[VIEW_MAX + 1];
+	view_volts( LIM_V_LO, lo );
+	CHECK( on_limits() && limits_is( "off", lo, "21.00V", "5.00A", 0, false, "PPS 3.3-11.0V 3.00A" ) );
+	CHECK( no_redraw() );
+	// The pointer wraps: row 1 back to row 4, row 4 fwd to row 1.
+	key( KEY_BACK, KEV_SHORT );
+	CHECK( limits_is( "off", lo, "21.00V", "5.00A", 3, false, "PPS 3.3-11.0V 3.00A" ) );
+	key( KEY_FWD, KEV_SHORT );
+	CHECK( limits_is( "off", lo, "21.00V", "5.00A", 0, false, "PPS 3.3-11.0V 3.00A" ) );
+	keys( KEY_FWD, KEV_REPEAT, 3 ); // repeat: nothing
+	key( KEY_BOTH, KEV_LONG );
+	CHECK( limits_is( "off", lo, "21.00V", "5.00A", 0, false, "PPS 3.3-11.0V 3.00A" ) );
 
-// Raw keys through keys_step() into the panel, one pass per ms.
-static uint8_t s_raw;
-static void run_keys( uint8_t raw, uint32_t ms )
-{
-	for ( uint32_t i = 0; i < ms; i++ )
-	{
-		key_ev_t ev;
-		step();
-		if ( keys_step( raw, stub_now, &ev ) )
-			panel_key( &ev, stub_now );
-		panel_step( stub_now );
-		stub_now++;
-	}
-	s_raw = raw;
-}
+	// Hold fwd on the switch row: on at once (no edit mode), values stay.
+	key( KEY_FWD, KEV_LONG );
+	CHECK( s_pe.user.on && limits_is( "on", lo, "21.00V", "5.00A", 0, false, "PPS 3.3-11.0V 3.00A" ) );
+	CHECK( !s_pe.targetPending ); // the defaults cut nothing
+	key( KEY_FWD, KEV_LONG );
+	CHECK( !s_pe.user.on );
+	key( KEY_FWD, KEV_LONG );
 
-// The long press that opens a screen does nothing more in that screen.
-static void test_keys_to_panel( void )
-{
-	start_5v();
-	keys_init( 0, stub_now );
-	run_keys( KEYS_RAW_FWD, 100 ); // menu to "Set V/I"
-	run_keys( 0, 100 );
-	CHECK( menu_is( "Set V/I" ) );
+	// Edit max V: steps, bounds, min <= max; the save clamps the live set
+	// point and its Request goes out.
+	key( KEY_FWD, KEV_SHORT );
+	key( KEY_FWD, KEV_SHORT ); // max V
+	key( KEY_FWD, KEV_LONG );
+	CHECK( limits_is( "on", lo, "21.00V", "5.00A", 2, true, "PPS 3.3-11.0V 3.00A" ) );
+	key( KEY_FWD, KEV_SHORT ); // 21.00 V is the top
+	CHECK( limits_is( "on", lo, "21.00V", "5.00A", 2, true, "PPS 3.3-11.0V 3.00A" ) );
+	keys( KEY_BACK, KEV_REPEAT, 140 ); // 7.00 V
+	CHECK( limits_is( "on", lo, "7.00V", "5.00A", 2, true, "PPS 3.3-11.0V 3.00A" ) );
+	CHECK( s_pe.user.maxMv == LIM_V_HI ); // takes effect at the save
 	int n = stub_ntx;
-	run_keys( KEYS_RAW_FWD, 1500 ); // long: open, then repeat ticks
-	run_keys( 0, 2000 );
-	CHECK( on_setvi() && sv_v( "5.00V", true ) );
-	CHECK( stub_ntx == n && !s_pe.targetPending );
-	// A new hold repeats; a short press steps.
-	run_keys( KEYS_RAW_FWD, 1000 ); // ticks at 520, 670, 820, 970 ms
-	run_keys( 0, 50 );
-	CHECK( sv_v( "5.40V", true ) );
-	run_keys( KEYS_RAW_BACK, 100 );
-	run_keys( 0, 50 );
-	CHECK( sv_v( "5.30V", true ) );
-	for ( int i = 0; i < 2000 && stub_ntx == n; i++ )
-		run_keys( 0, 1 );
-	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 4, 5300, 1000 ) );
+	run( PANEL_SAVE_MS + 1 );
+	CHECK( s_pe.user.maxMv == 7000 && s_pe.targetPending && s_pe.target.mv == 7000 );
+	CHECK( limits_is( "on", lo, "7.00V", "5.00A", 2, false, "PPS 3.3-11.0V 3.00A" ) );
+	run( 1 );
+	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 5, 7000, 1500 ) );
 	accept_and_ready();
-	// Both keys held: home, with no step and no menu move.
-	run_keys( KEYS_RAW_FWD | KEYS_RAW_BACK, 1500 );
-	run_keys( KEYS_RAW_BACK, 500 );
-	run_keys( 0, 50 );
-	CHECK( on_home() && home_v( "5.30V" ) && menu_is( "Set V/I" ) );
-	run_keys( 0, 2 * PANEL_COMMIT_MS );
-	CHECK( stub_ntx == n + 1 );
-	// Scan: open with a long fwd, home with a long back; no menu move.
-	run_keys( KEYS_RAW_BACK, 100 );
-	run_keys( 0, 100 );
-	CHECK( menu_is( "Scan charger" ) );
-	run_keys( KEYS_RAW_FWD, 1500 );
-	run_keys( 0, 100 );
-	CHECK( on_scan() );
-	run_keys( KEYS_RAW_BACK, 1500 );
-	run_keys( 0, 100 );
-	// Home (the PD side is not checked here: no source answers).
-	CHECK( on_home() && menu_is( "Scan charger" ) && s_raw == 0 );
+	// Max V down to min V: it stops at min V.
+	key( KEY_FWD, KEV_LONG );
+	keys( KEY_BACK, KEV_REPEAT, 100 );
+	CHECK( limits_is( "on", lo, lo, "5.00A", 2, true, "PPS 3.3-11.0V 3.00A" ) );
+	keys( KEY_FWD, KEV_SHORT, 20 ); // back up to MIN + 2.00 V (below 7.00 V)
+	save();
+	accept_and_ready();
+	// Min V up to max V: it stops at max V.
+	char hi[VIEW_MAX + 1];
+	view_volts( (uint16_t)( LIM_V_LO + 2000u ), hi );
+	key( KEY_BACK, KEV_SHORT ); // min V
+	key( KEY_FWD, KEV_LONG );
+	keys( KEY_FWD, KEV_REPEAT, 100 );
+	CHECK( limits_is( "on", hi, hi, "5.00A", 1, true, "PPS 3.3-11.0V 3.00A" ) );
+	keys( KEY_BACK, KEV_REPEAT, 100 );
+	CHECK( limits_is( "on", lo, hi, "5.00A", 1, true, "PPS 3.3-11.0V 3.00A" ) );
+	save();
+	// Max I: 1.00 A to 5.00 A; a lower max I cuts the current.
+	key( KEY_BACK, KEV_SHORT ); // switch
+	key( KEY_BACK, KEV_SHORT ); // max I (wrap)
+	key( KEY_FWD, KEV_LONG );
+	keys( KEY_FWD, KEV_SHORT, 3 );
+	CHECK( limits_is( "on", lo, hi, "5.00A", 3, true, "PPS 3.3-11.0V 3.00A" ) );
+	keys( KEY_BACK, KEV_REPEAT, 100 );
+	CHECK( limits_is( "on", lo, hi, "1.00A", 3, true, "PPS 3.3-11.0V 3.00A" ) );
+	n = stub_ntx;
+	save();
+	uint16_t top = (uint16_t)( LIM_V_LO + 2000u ); // max V now
+	CHECK( s_pe.user.maxMa == 1000 && last_tx()->obj[0] == pd_rdo_pps( top <= 5900u ? 4 : 5, top, 1000 ) );
+	accept_and_ready();
+	// Hold back: home; the range is the effective range with the L tag.
+	key( KEY_BACK, KEV_LONG );
+	CHECK( on_home() && menu_is( "Limits" ) && state_is( "PPS OK", hi, "1.00A" ) );
+	char r1[24];
+	snprintf( r1, sizeof( r1 ), "%u.%u-%u.%uV", LIM_V_LO / 1000u, LIM_V_LO / 100u % 10u, top / 1000u,
+		top / 100u % 10u );
+	CHECK( home_range( r1, "max 1.00A" ) );
+	CHECK( gfx_get( panel_gfx(), 65, 32 ) ); // the tag
+	// Limits off: the charger range again; the values stay.
+	open_limits();
+	key( KEY_FWD, KEV_LONG );
+	CHECK( !s_pe.user.on && s_pe.user.maxMv == top && s_pe.user.maxMa == 1000 );
+	CHECK( limits_is( "off", lo, hi, "1.00A", 0, false, "PPS 3.3-11.0V 3.00A" ) );
+	key( KEY_BACK, KEV_LONG );
+	CHECK( home_range( OWN_R1, "max 3.00A" ) && !gfx_get( panel_gfx(), 65, 32 ) );
+	// On, nothing cut: no tag (the frame equals home-h4-side-state-one-row).
+	shell_set( "set 9 1.5" );
+	shell_limits( PPS_V_FLOOR_MV == 4000u ? "4 21 5" : "3.3 21 5", true );
+	key( KEY_BACK, KEV_SHORT ); // menu on "Set V/I"
+	CHECK( s_pe.user.on && menu_is( "Set V/I" ) );
+	CHECK( golden_eq( PPS_V_FLOOR_MV == 4000u ? "home-h4-side-state-one-row" : "home-h4-side-state-one-row-f0" ) );
 	(void)take_text();
 }
 
-static void test_scan( void )
+// Scan list with a pointer (D45): wrap, scroll, open, new capabilities.
+static void test_scan_list( void )
 {
-	// Scan: "scanning", then the PDO rows; the set point goes again.
+	// 5 rows: the pointer moves and wraps, no scroll bar.
+	g_scan_own();
+	CHECK( scan_list_is( OWN_ROWS, 5, 0, 0 ) );
+	CHECK( no_redraw() );
+	key( KEY_FWD, KEV_SHORT );
+	CHECK( scan_list_is( OWN_ROWS, 5, 1, 0 ) );
+	key( KEY_BACK, KEV_SHORT );
+	key( KEY_BACK, KEV_SHORT ); // row 1 back: row 5
+	CHECK( scan_list_is( OWN_ROWS, 5, 4, 0 ) );
+	key( KEY_FWD, KEV_SHORT ); // row 5 fwd: row 1
+	CHECK( scan_list_is( OWN_ROWS, 5, 0, 0 ) );
+	// Repeat, long fwd and both keys do nothing; long back: home.
+	int n = stub_ntx;
+	keys( KEY_FWD, KEV_REPEAT, 3 );
+	key( KEY_FWD, KEV_LONG );
+	key( KEY_BOTH, KEV_SHORT );
+	CHECK( scan_list_is( OWN_ROWS, 5, 0, 0 ) && stub_ntx == n );
+	key( KEY_BACK, KEV_LONG );
+	CHECK( on_home() && menu_is( "Scan charger" ) );
+
+	// 7 rows: back on row 1 shows rows 3-7 (pointer on 7); fwd then shows
+	// rows 1-5 (pointer on 1). Steps keep the pointer visible.
+	g_scan_full();
+	CHECK( scan_list_is( FULL_ROWS, 7, 0, 0 ) );
+	key( KEY_BACK, KEV_SHORT );
+	CHECK( scan_list_is( FULL_ROWS, 7, 6, 2 ) && golden_eq( "scan-v3-full-7-pdos-end" ) );
+	key( KEY_FWD, KEV_SHORT );
+	CHECK( scan_list_is( FULL_ROWS, 7, 0, 0 ) && golden_eq( "scan-v3-full-7-pdos" ) );
+	keys( KEY_FWD, KEV_SHORT, 4 );
+	CHECK( scan_list_is( FULL_ROWS, 7, 4, 0 ) );
+	key( KEY_FWD, KEV_SHORT );
+	CHECK( scan_list_is( FULL_ROWS, 7, 5, 1 ) );
+	key( KEY_FWD, KEV_SHORT );
+	CHECK( scan_list_is( FULL_ROWS, 7, 6, 2 ) );
+	keys( KEY_BACK, KEV_SHORT, 4 );
+	CHECK( scan_list_is( FULL_ROWS, 7, 2, 2 ) );
+	key( KEY_BACK, KEV_SHORT );
+	CHECK( scan_list_is( FULL_ROWS, 7, 1, 1 ) );
+	CHECK( no_redraw() );
+
+	// New capabilities with fewer rows: the pointer and the first row clamp.
+	keys( KEY_FWD, KEV_SHORT, 5 ); // row 7
+	give_caps( FULL_PDO, 6, BENCH_CAPS_HDR );
+	pass();
+	accept_and_ready();
+	panel_step( stub_now );
+	CHECK( scan_list_is( FULL_ROWS, 6, 5, 1 ) );
+	give_caps( FULL_PDO, 5, BENCH_CAPS_HDR );
+	pass();
+	accept_and_ready();
+	panel_step( stub_now );
+	CHECK( scan_list_is( FULL_ROWS, 5, 4, 0 ) );
+
+	// A new open starts on row 1.
+	key( KEY_BACK, KEV_LONG );
+	key( KEY_FWD, KEV_LONG );
+	pass();
+	give_caps( FULL_PDO, 7, BENCH_CAPS_HDR );
+	pass();
+	accept_and_ready();
+	panel_step( stub_now );
+	CHECK( scan_list_is( FULL_ROWS, 7, 0, 0 ) );
+	(void)take_text();
+}
+
+// A charger that answers at once (for the rescan tests): caps for
+// Get_Source_Cap (unless s_srcMute), Accept and PS_RDY for each Request.
+static const uint32_t *s_srcPdo = BENCH_PDO;
+static uint8_t s_srcN = 5;
+static bool s_srcMute;     // Get_Source_Cap gets no answer
+static bool s_srcNotSup;   // Get_Source_Cap gets Not_Supported
+static int s_gsc;          // Get_Source_Cap count
+static uint32_t s_gscMs[64];
+
+static void src_run( uint32_t ms )
+{
+	for ( uint32_t i = 0; i < ms; i++ )
+	{
+		int n = stub_ntx;
+		pass();
+		for ( int k = n; k < stub_ntx; k++ )
+			if ( !stub_tx[k].hardReset && pd_is_ctrl( stub_tx[k].header, PD_CTRL_GET_SOURCE_CAP ) )
+			{
+				if ( s_gsc < 64 )
+					s_gscMs[s_gsc] = stub_now;
+				s_gsc++;
+			}
+		if ( s_pe.state == PE_WAIT_SRC_CAP && stub_ntx > n )
+		{
+			if ( s_srcNotSup )
+				stub_rx_ctrl( PD_CTRL_NOT_SUPPORTED );
+			else if ( !s_srcMute )
+				give_caps( s_srcPdo, s_srcN, BENCH_CAPS_HDR );
+		}
+		else if ( s_pe.state == PE_WAIT_ACCEPT && stub_ntx > n )
+			stub_rx_ctrl( PD_CTRL_ACCEPT );
+		else if ( s_pe.state == PE_WAIT_PS_RDY )
+			stub_rx_ctrl( PD_CTRL_PS_RDY );
+		stub_now++;
+	}
+}
+
+// Scan charger rescans every 3 s while it is open (owner, step 4c).
+static void test_scan_rescan( void )
+{
+	g_own_9v();
+	uint32_t rdo = s_pe.active.rdo;
+	uint32_t ka = s_pe.c.keepAlive;
+	s_srcPdo = BENCH_PDO;
+	s_srcN = 5;
+	s_srcMute = s_srcNotSup = false;
+	s_gsc = 0;
+	key( KEY_FWD, KEV_LONG ); // open Scan charger
+	CHECK( scan_msg_is( "scanning" ) );
+	src_run( 100 );
+	CHECK( s_gsc == 1 && scan_list_is( OWN_ROWS, 5, 0, 0 ) );
+	key( KEY_FWD, KEV_SHORT );
+	CHECK( scan_list_is( OWN_ROWS, 5, 1, 0 ) );
+
+	// Cadence: 3 s after each answer; the same caps: no redraw, the
+	// contract stays, each answer gets the Request of the set point.
+	panel_gfx()->dirty = 0;
+	int req = (int)s_pe.c.requests;
+	src_run( 10000 );
+	CHECK( s_gsc == 4 && panel_gfx()->dirty == 0 && scan_list_is( OWN_ROWS, 5, 1, 0 ) );
+	for ( int i = 1; i < s_gsc && i < 64; i++ )
+		CHECK( s_gscMs[i] - s_gscMs[i - 1] >= PANEL_RESCAN_MS && s_gscMs[i] - s_gscMs[i - 1] <= PANEL_RESCAN_MS + 10 );
+	CHECK( s_pe.active.rdo == rdo && s_pe.active.kind == CT_PPS && s_pe.c.hardResetTx == 0 );
+	CHECK( (int)( s_pe.c.requests - s_pe.c.keepAlive ) - ( req - (int)ka ) >= 3 ); // one Request per answer
+	CHECK( s_pe.c.softResetTx == 0 && s_pe.c.protocolErr == 0 );
+	key( KEY_BACK, KEV_SHORT );
+	CHECK( golden_eq( "scan-v3-owner-5-pdos" ) );
+
+	// New caps: the list updates in place.
+	s_srcPdo = FULL_PDO;
+	s_srcN = 7;
+	src_run( 3100 );
+	CHECK( scan_list_is( FULL_ROWS, 7, 0, 0 ) );
+	keys( KEY_BACK, KEV_SHORT, 1 ); // row 7
+	CHECK( scan_list_is( FULL_ROWS, 7, 6, 2 ) );
+	// Fewer rows: the pointer clamps.
+	s_srcPdo = BENCH_PDO;
+	s_srcN = 5;
+	src_run( 3100 );
+	CHECK( scan_list_is( OWN_ROWS, 5, 4, 0 ) );
+
+	// A failed later scan keeps the list: no answer, then Not_Supported.
+	s_srcMute = true;
+	panel_gfx()->dirty = 0;
+	int g = s_gsc;
+	src_run( 3100 );
+	CHECK( s_gsc == g + 1 && s_pe.srcCapResult == SCR_TIMEOUT && scan_list_is( OWN_ROWS, 5, 4, 0 ) );
+	CHECK( panel_gfx()->dirty == 0 );
+	s_srcMute = false;
+	s_srcNotSup = true;
+	src_run( 3100 );
+	CHECK( s_pe.srcCapResult == SCR_NOT_SUP && scan_list_is( OWN_ROWS, 5, 4, 0 ) );
+	s_srcNotSup = false;
+
+	// Leaving the screen stops the rescans.
+	key( KEY_BACK, KEV_LONG );
+	g = s_gsc;
+	src_run( 10000 );
+	CHECK( s_gsc == g && on_home() );
+
+	// No list yet: the status text stays during the later scans.
 	start_5v();
-	key( KEY_FWD, KEV_LONG ); // menu on "Scan charger"
+	s_srcMute = true;
+	s_gsc = 0;
+	key( KEY_FWD, KEV_LONG );
+	src_run( 100 );
+	CHECK( scan_msg_is( "no answer" ) );
+	panel_gfx()->dirty = 0;
+	src_run( 3100 );
+	CHECK( s_gsc == 2 && scan_msg_is( "no answer" ) && panel_gfx()->dirty == 0 );
+	// Then an answer: the list.
+	s_srcMute = false;
+	src_run( 3100 );
+	CHECK( scan_list_is( OWN_ROWS, 5, 0, 0 ) );
+
+	// A Request in flight: the rescan waits for it (BUSY).
+	console_exec( "set 9 1.5" );
+	g = s_gsc;
+	uint32_t t = stub_now;
+	src_run( 3100 );
+	CHECK( s_gsc == g + 1 && s_pe.active.mv == 9000 );
+	CHECK( stub_now - t > PANEL_RESCAN_MS );
+	key( KEY_BACK, KEV_LONG );
+	(void)take_text();
+}
+
+// Scan status texts, BUSY retry, NO_CAPS retry.
+static void test_scan_status( void )
+{
+	start_5v();
+	key( KEY_FWD, KEV_LONG );
 	CHECK( on_scan() && scan_msg_is( "scanning" ) );
 	int n = stub_ntx;
 	pass();
 	CHECK( stub_ntx == n + 1 && pd_is_ctrl( last_tx()->header, PD_CTRL_GET_SOURCE_CAP ) );
-	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
-	pass();
-	CHECK( last_tx()->obj[0] == 0x1104B12Cu );
-	CHECK( scan_list_is( OWN_ROWS, 5, 0 ) );
-	accept_and_ready();
-	run( 100 );
-	CHECK( stub_ntx == n + 2 ); // no second scan
-	CHECK( no_redraw() );
-	// 5 rows: the short keys do nothing.
-	key( KEY_FWD, KEV_SHORT );
-	key( KEY_BACK, KEV_SHORT );
-	CHECK( scan_list_is( OWN_ROWS, 5, 0 ) );
-	// Long fwd and repeat do nothing; long back: home.
-	key( KEY_FWD, KEV_LONG );
-	key( KEY_FWD, KEV_REPEAT );
-	CHECK( scan_list_is( OWN_ROWS, 5, 0 ) && stub_ntx == n + 2 );
-	key( KEY_BACK, KEV_LONG );
-	CHECK( on_home() && state_is( "5V fixed", "5.00V", "3.00A" ) && home_v( "5.00V" ) );
-
-	// No answer: timeout.
-	key( KEY_FWD, KEV_LONG );
-	pass();
 	run( T_SENDER_RESPONSE_MS + 2 );
 	CHECK( s_pe.state == PE_READY && scan_msg_is( "no answer" ) );
-	// Not_Supported.
 	key( KEY_BACK, KEV_LONG );
 	key( KEY_FWD, KEV_LONG );
 	pass();
@@ -1112,9 +1572,9 @@ static void test_scan( void )
 	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
 	pass();
 	CHECK( last_tx()->obj[0] == 0x5103841Eu ); // the PPS set point again
-	CHECK( scan_list_is( OWN_ROWS, 5, 0 ) );
+	CHECK( scan_list_is( OWN_ROWS, 5, 0, 0 ) );
 
-	// No caps yet: "waiting".
+	// No caps yet: "waiting"; the scan goes when the caps have come.
 	stub_reset();
 	out_init();
 	pe_init( &s_pe );
@@ -1124,7 +1584,6 @@ static void test_scan( void )
 	CHECK( state_is( "waiting", "", "" ) && home_range( "no PPS", "" ) );
 	key( KEY_FWD, KEV_LONG );
 	CHECK( scan_msg_is( "waiting" ) );
-	// The scan goes when the capabilities have come.
 	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
 	pass();
 	accept_and_ready();
@@ -1136,71 +1595,108 @@ static void test_scan( void )
 	(void)take_text();
 }
 
-// Scan list with 7 rows (D30): scroll one row per short press, stop at the
-// ends, start at the top on each open, clamp on new capabilities.
-static void test_scan_scroll( void )
+// Raw keys through keys_step() into the panel, one pass per ms.
+static uint8_t s_raw;
+static void run_keys( uint8_t raw, uint32_t ms )
 {
-	g_scan_full();
-	CHECK( scan_list_is( FULL_ROWS, 7, 0 ) );
-	key( KEY_BACK, KEV_SHORT ); // at the top: nothing
-	CHECK( scan_list_is( FULL_ROWS, 7, 0 ) );
-	key( KEY_FWD, KEV_SHORT );
-	CHECK( scan_list_is( FULL_ROWS, 7, 1 ) );
-	key( KEY_FWD, KEV_SHORT );
-	CHECK( scan_list_is( FULL_ROWS, 7, 2 ) );
-	key( KEY_FWD, KEV_SHORT ); // at the end: nothing
-	CHECK( scan_list_is( FULL_ROWS, 7, 2 ) );
-	CHECK( no_redraw() );
-	keys( KEY_BACK, KEV_REPEAT, 3 ); // repeat does nothing
-	CHECK( scan_list_is( FULL_ROWS, 7, 2 ) );
-	key( KEY_BACK, KEV_SHORT );
-	CHECK( scan_list_is( FULL_ROWS, 7, 1 ) );
-	key( KEY_FWD, KEV_SHORT );
+	for ( uint32_t i = 0; i < ms; i++ )
+	{
+		key_ev_t ev;
+		step();
+		if ( keys_step( raw, stub_now, &ev ) )
+			panel_key( &ev, stub_now );
+		panel_step( stub_now );
+		stub_now++;
+	}
+	s_raw = raw;
+}
 
-	// New capabilities with 6 rows while the list shows: clamp to row 1.
-	give_caps( FULL_PDO, 6, BENCH_CAPS_HDR );
-	pass();
+// Model A through the real key layer (D32, D33): the opening hold gives no
+// step; the save waits for the keys.
+static void test_keys_model_a( void )
+{
+	start_5v();
+	keys_init( 0, stub_now );
+	run_keys( KEYS_RAW_FWD, 100 ); // menu to "Set V/I"
+	run_keys( 0, 100 );
+	CHECK( menu_is( "Set V/I" ) );
+	int n = stub_ntx;
+	// Long fwd opens Set V/I (list mode); the repeat ticks of the same
+	// hold do nothing.
+	run_keys( KEYS_RAW_FWD, 1500 );
+	run_keys( 0, 100 );
+	CHECK( on_setvi() && sv_v( "5.00V", true, false ) );
+	// Hold fwd: edit; an opening hold of 3 s gives no step, and the save
+	// comes 2 s after the release, not at the release.
+	run_keys( KEYS_RAW_FWD, 3000 );
+	CHECK( sv_v( "5.00V", true, true ) );
+	run_keys( 0, PANEL_SAVE_MS - 50 );
+	CHECK( sv_v( "5.00V", true, true ) ); // still in edit mode
+	// A new hold repeats: ticks at 520, 670, 820, 970 ms.
+	run_keys( KEYS_RAW_FWD, 1000 );
+	run_keys( 0, 50 );
+	CHECK( sv_v( "5.40V", true, true ) && stub_ntx == n );
+	// A key held across the 2 s edge delays the save.
+	run_keys( 0, PANEL_SAVE_MS - 200 );
+	run_keys( KEYS_RAW_BACK, 400 ); // down over the edge, released before 500 ms
+	CHECK( sv_v( "5.40V", true, true ) );
+	run_keys( 0, 50 );
+	CHECK( sv_v( "5.30V", true, true ) ); // the short press stepped
+	// A press that starts 10 ms before the edge also delays it. The last
+	// event came 20 ms after the release (debounce), so 30 ms have passed.
+	run_keys( 0, PANEL_SAVE_MS - 30 - 10 );
+	run_keys( KEYS_RAW_BACK, 100 );
+	run_keys( 0, 50 );
+	CHECK( sv_v( "5.20V", true, true ) && stub_ntx == n );
+	run_keys( 0, PANEL_SAVE_MS + 10 );
+	CHECK( sv_v( "5.20V", true, false ) ); // saved, pointer on V
+	for ( int i = 0; i < 50 && stub_ntx == n; i++ )
+		run_keys( 0, 1 );
+	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 4, 5200, 1000 ) );
 	accept_and_ready();
-	panel_step( stub_now );
-	CHECK( scan_list_is( FULL_ROWS, 6, 1 ) );
-	// With 5 rows: no scroll bar, row 0.
-	give_caps( FULL_PDO, 5, BENCH_CAPS_HDR );
-	pass();
-	accept_and_ready();
-	panel_step( stub_now );
-	CHECK( scan_list_is( FULL_ROWS, 5, 0 ) );
-
-	// A new open starts at the top.
-	give_caps( FULL_PDO, 7, BENCH_CAPS_HDR );
-	pass();
-	accept_and_ready();
-	panel_step( stub_now );
-	keys( KEY_FWD, KEV_SHORT, 2 );
-	CHECK( scan_list_is( FULL_ROWS, 7, 2 ) );
-	key( KEY_BACK, KEV_LONG );
-	key( KEY_FWD, KEV_LONG );
-	pass();
-	give_caps( FULL_PDO, 7, BENCH_CAPS_HDR );
-	pass();
-	accept_and_ready();
-	panel_step( stub_now );
-	CHECK( scan_list_is( FULL_ROWS, 7, 0 ) );
+	// List mode: short fwd moves; hold back: home with no menu move.
+	run_keys( KEYS_RAW_FWD, 100 );
+	run_keys( 0, 100 );
+	CHECK( sv_i( "1.00A", true, false ) );
+	run_keys( KEYS_RAW_BACK, 1500 );
+	run_keys( 0, 100 );
+	CHECK( on_home() && menu_is( "Set V/I" ) );
+	// Both keys on Set V/I do nothing.
+	run_keys( KEYS_RAW_FWD, 1500 );
+	run_keys( 0, 100 );
+	run_keys( KEYS_RAW_FWD | KEYS_RAW_BACK, 1500 );
+	run_keys( 0, 100 );
+	CHECK( on_setvi() && sv_v( "5.20V", true, false ) );
+	// Limits: hold fwd on the switch row toggles once.
+	run_keys( KEYS_RAW_BACK, 1500 );
+	run_keys( 0, 100 );
+	run_keys( KEYS_RAW_FWD, 100 );
+	run_keys( 0, 100 );
+	CHECK( menu_is( "Limits" ) );
+	run_keys( KEYS_RAW_FWD, 1500 );
+	run_keys( 0, 100 );
+	CHECK( on_limits() && !s_pe.user.on );
+	run_keys( KEYS_RAW_FWD, 3000 );
+	run_keys( 0, 100 );
+	CHECK( s_pe.user.on && on_limits() );
 	(void)take_text();
 }
 
 int main( void )
 {
 	test_view();
+	test_view_4c();
 	test_golden_files();
 	test_goldens();
 	test_home_menu();
-	test_setvi();
+	test_setvi_list();
+	test_setvi_edit();
 	test_setvi_commit();
 	test_gap();
-	test_refused_pps();
-	test_refused_then_edit();
-	test_keys_to_panel();
-	test_scan();
-	test_scan_scroll();
+	test_limits();
+	test_scan_list();
+	test_scan_status();
+	test_scan_rescan();
+	test_keys_model_a();
 	return test_summary();
 }

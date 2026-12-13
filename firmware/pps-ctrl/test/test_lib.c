@@ -312,6 +312,34 @@ static void test_gfx_fill( void )
 	CHECK( count_on( &s_g ) == GFX_W * 10 - 12 && !gfx_get( &s_g, 127, 0 ) && gfx_get( &s_g, 127, 2 ) );
 }
 
+// gfx_text2() (2x) and gfx_pointer() (control panel D47).
+static void test_gfx_text2_pointer( void )
+{
+	gfx_init( &s_g );
+	gfx_text2( &s_g, 10, 5, "A", true );
+	int bad = 0;
+	for ( unsigned c = 0; c < 5; c++ )
+		for ( unsigned r = 0; r < 8; r++ )
+			for ( unsigned d = 0; d < 4; d++ )
+				bad += gfx_get( &s_g, (uint8_t)( 10 + 2 * c + ( d & 1u ) ), (uint8_t)( 5 + 2 * r + ( d >> 1 ) ) ) !=
+					( ( GLYPH_A[c] >> r ) & 1u );
+	CHECK( bad == 0 && count_on( &s_g ) == 4 * 16 );
+	CHECK( gfx_text2_w( "12.00V" ) == 72 && gfx_text2_w( "on" ) == 24 );
+	// Advance 12, transparent off on a lit box.
+	gfx_init( &s_g );
+	gfx_fill( &s_g, 0, 0, 30, 16, true );
+	gfx_text2( &s_g, 0, 0, " A", false );
+	CHECK( count_on( &s_g ) == 30 * 16 - 4 * 16 && gfx_get( &s_g, 14, 0 ) && !gfx_get( &s_g, 16, 0 ) && !gfx_get( &s_g, 17, 1 ) );
+
+	// Pointer: rows ymid-3..ymid+3 in column 0, one row in column 3.
+	gfx_init( &s_g );
+	gfx_pointer( &s_g, 0, 21 );
+	CHECK( count_on( &s_g ) == 7 + 5 + 3 + 1 );
+	CHECK( gfx_get( &s_g, 0, 18 ) && gfx_get( &s_g, 0, 24 ) && !gfx_get( &s_g, 0, 17 ) && !gfx_get( &s_g, 0, 25 ) );
+	CHECK( gfx_get( &s_g, 1, 19 ) && !gfx_get( &s_g, 1, 18 ) && gfx_get( &s_g, 3, 21 ) && !gfx_get( &s_g, 3, 20 ) );
+	CHECK( !gfx_get( &s_g, 4, 21 ) );
+}
+
 static void test_gfx_sync( void )
 {
 	// Sync copies the pixels and marks only the chunks whose bytes change.
@@ -348,5 +376,6 @@ int main( void )
 	test_gfx_seg7();
 	test_gfx_fill();
 	test_gfx_sync();
+	test_gfx_text2_pointer();
 	return test_summary();
 }

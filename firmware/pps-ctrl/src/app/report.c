@@ -4,6 +4,7 @@
 
 #include "app/ctl.h"
 #include "app/report.h"
+#include "app/settings.h"
 #include "lib/out.h"
 #include "pd/pd_phy.h"
 #include "pd/pps_limits.h"
@@ -119,6 +120,12 @@ void report_status( void )
 	else
 		out_puts( "FIXED 5V" );
 	out_printf( "%s\r\n", pe->targetPending ? " (pending)" : "" );
+	const pps_user_t *u = ctl_user_limits();
+	out_printf( "LIMIT %s min_v=", u->on ? "on" : "off" );
+	out_milli( u->minMv, " max_v=" );
+	out_milli( u->maxMv, " max_a=" );
+	out_milli( u->maxMa, "" );
+	out_printf( " flash=%s\r\n", settings_state_name() );
 	out_printf( "COUNT accept=%u reject=%u wait=%u ps_rdy=%u requests=%u keepalive=%u\r\n",
 		(unsigned)c->accept, (unsigned)c->reject, (unsigned)c->wait, (unsigned)c->psRdy, (unsigned)c->requests,
 		(unsigned)c->keepAlive );

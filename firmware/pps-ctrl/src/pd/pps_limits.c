@@ -43,6 +43,56 @@ void pd_pps_range( const uint32_t *pdo, uint8_t n, pps_range_t *r )
 	}
 }
 
+void pd_pps_range_raw( const uint32_t *pdo, uint8_t n, pps_range_t *r )
+{
+	r->any = false;
+	r->minMv = 0;
+	r->maxMv = 0;
+	r->maxMa = 0;
+	for ( uint8_t i = 0; i < n && i < PD_MAX_OBJ; i++ )
+	{
+		pd_pdo_info_t info;
+		pd_pdo_decode( pdo[i], &info );
+		if ( info.kind != PDO_KIND_PPS || info.minMv > info.maxMv || info.maxMa == 0 )
+			continue;
+		if ( !r->any || info.minMv < r->minMv )
+			r->minMv = info.minMv;
+		if ( info.maxMv > r->maxMv )
+			r->maxMv = info.maxMv;
+		if ( info.maxMa > r->maxMa )
+			r->maxMa = info.maxMa;
+		r->any = true;
+	}
+}
+
+void pd_pps_eff_range( const uint32_t *pdo, uint8_t n, const pps_user_t *u, pps_range_t *r )
+{
+	pd_pps_range( pdo, n, r );
+	if ( !u || !u->on || !r->any )
+		return;
+	uint32_t lo = ( u->minMv + PPS_STEP_MV - 1u ) / PPS_STEP_MV * PPS_STEP_MV;
+	if ( lo > r->minMv )
+		r->minMv = (uint16_t)lo;
+	if ( u->maxMv < r->maxMv )
+		r->maxMv = u->maxMv;
+	if ( u->maxMa < r->maxMa )
+		r->maxMa = u->maxMa;
+	if ( r->minMv > r->maxMv )
+		r->any = false;
+}
+
+uint16_t pd_pps_eff_max_ma( const uint32_t *pdo, uint8_t n, const pps_user_t *u, uint16_t mv )
+{
+	pps_range_t r;
+	pd_pps_eff_range( pdo, n, u, &r );
+	if ( !r.any || mv < r.minMv || mv > r.maxMv )
+		return 0;
+	uint16_t ma = pd_pps_max_ma( pdo, n, mv );
+	if ( u && u->on && u->maxMa < ma )
+		ma = u->maxMa;
+	return ma;
+}
+
 uint16_t pd_pps_max_ma( const uint32_t *pdo, uint8_t n, uint16_t mv )
 {
 	uint16_t best = 0;

@@ -71,6 +71,8 @@ void cmd_parse( const char *line, cmd_t *c )
 
 	c->kind = CMD_NONE;
 	c->mv = c->ma = 0;
+	c->form = LIM_QUERY;
+	c->minMv = c->maxMv = c->maxMa = 0;
 	c->err = 0;
 
 	while ( *p )
@@ -115,6 +117,29 @@ void cmd_parse( const char *line, cmd_t *c )
 			return;
 		}
 		c->kind = CMD_SET;
+		return;
+	}
+
+	if ( word_is( tok[0], len[0], "limit" ) )
+	{
+		static const char *const use =
+			"use: limit, limit on, limit off or limit <minV> <maxV> <maxA>, for example limit 4.00 12.00 2.00";
+		c->kind = CMD_LIMIT;
+		if ( n == 1 )
+			c->form = LIM_QUERY;
+		else if ( n == 2 && word_is( tok[1], len[1], "on" ) )
+			c->form = LIM_ON;
+		else if ( n == 2 && word_is( tok[1], len[1], "off" ) )
+			c->form = LIM_OFF;
+		else if ( n == 4 && cmd_parse_milli( tok[1], len[1], &c->minMv ) == 0 && c->minMv <= CMD_MAX_MV &&
+			cmd_parse_milli( tok[2], len[2], &c->maxMv ) == 0 && c->maxMv <= CMD_MAX_MV &&
+			cmd_parse_milli( tok[3], len[3], &c->maxMa ) == 0 && c->maxMa <= CMD_MAX_MA )
+			c->form = LIM_SET;
+		else
+		{
+			c->kind = CMD_ERROR;
+			c->err = use;
+		}
 		return;
 	}
 

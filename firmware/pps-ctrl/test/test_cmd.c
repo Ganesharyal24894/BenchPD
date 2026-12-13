@@ -59,8 +59,34 @@ static void test_cmd( void )
 	CHECK( c.kind == CMD_ERROR );
 }
 
+// limit (control panel D44).
+static void test_cmd_limit( void )
+{
+	cmd_t c;
+	cmd_parse( "limit", &c );
+	CHECK( c.kind == CMD_LIMIT && c.form == LIM_QUERY );
+	cmd_parse( "LIMIT On", &c );
+	CHECK( c.kind == CMD_LIMIT && c.form == LIM_ON );
+	cmd_parse( "limit off", &c );
+	CHECK( c.kind == CMD_LIMIT && c.form == LIM_OFF );
+	cmd_parse( "limit 4.00 12.00 2.00", &c );
+	CHECK( c.kind == CMD_LIMIT && c.form == LIM_SET && c.minMv == 4000 && c.maxMv == 12000 && c.maxMa == 2000 );
+	cmd_parse( "limit 4.01 11.99 2.049", &c );
+	CHECK( c.kind == CMD_LIMIT && c.minMv == 4010 && c.maxMv == 11990 && c.maxMa == 2049 );
+	const char *bad[] = { "limit maybe", "limit on off", "limit 4 12", "limit 4 12 x",
+		"limit 31 40 2", "limit 4 12 11" };
+	for ( unsigned i = 0; i < sizeof( bad ) / sizeof( bad[0] ); i++ )
+	{
+		cmd_parse( bad[i], &c );
+		CHECK( c.kind == CMD_ERROR && c.err && c.err[0] == 'u' ); // "use: limit, ..."
+	}
+	cmd_parse( "limit 4 12 2 1", &c ); // 5 words: the general error
+	CHECK( c.kind == CMD_ERROR );
+}
+
 int main( void )
 {
 	test_cmd();
+	test_cmd_limit();
 	return test_summary();
 }

@@ -6,6 +6,8 @@
 //   status        PDOs, contract, set point, counts, reset reason
 //   caps          decoded PDO list
 //   help          command list
+//   limit         user limits: limit, limit on, limit off,
+//                 limit <minV> <maxV> <maxA> (control panel D44)
 
 #ifndef CMD_H
 #define CMD_H
@@ -19,6 +21,13 @@
 #define CMD_CAPS   4
 #define CMD_HELP   5
 #define CMD_ERROR  6
+#define CMD_LIMIT  7
+
+// CMD_LIMIT forms.
+#define LIM_QUERY 0
+#define LIM_ON    1
+#define LIM_OFF   2
+#define LIM_SET   3
 
 // Parse limits. The APDO check comes later; these only stop bad input.
 #define CMD_MAX_MV 30000u
@@ -29,6 +38,10 @@ typedef struct
 	int kind;        // CMD_*
 	uint32_t mv;     // CMD_SET: voltage in mV, not rounded
 	uint32_t ma;     // CMD_SET: current in mA, not rounded
+	int form;        // CMD_LIMIT: LIM_*
+	uint32_t minMv;  // CMD_LIMIT, LIM_SET: values, not rounded
+	uint32_t maxMv;
+	uint32_t maxMa;
 	const char *err; // CMD_ERROR: reason
 } cmd_t;
 

@@ -1,6 +1,7 @@
 // Control API. See ctl.h.
 
 #include "app/ctl.h"
+#include "app/settings.h"
 
 static pe_t *s_pe;
 static uint32_t s_resetFlags;
@@ -25,6 +26,22 @@ int ctl_set_pps( uint32_t mvIn, uint32_t maIn, ctl_set_t *r )
 int ctl_set_5v( void )
 {
 	return pe_request_5v( s_pe );
+}
+
+void ctl_set_limits( const pps_user_t *u )
+{
+	pe_set_user_limits( s_pe, u );
+	settings_save( u );
+}
+
+void ctl_load_limits( const pps_user_t *u )
+{
+	pe_set_user_limits( s_pe, u );
+}
+
+const pps_user_t *ctl_user_limits( void )
+{
+	return &s_pe->user;
 }
 
 int ctl_scan( void )

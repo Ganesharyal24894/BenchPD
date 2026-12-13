@@ -9,6 +9,7 @@
 
 #include "app/console.h"
 #include "app/ctl.h"
+#include "app/settings.h"
 #include "lib/out.h"
 #include "pd/pd_msg.h"
 #include "pd/pd_policy.h"
@@ -465,6 +466,329 @@ static void ready_pps( void )
 	(void)take_text();
 }
 
+// All PPS Requests that the sink sent are inside the effective range of
+// the limits now in s_pe (control panel D36, proof).
+static bool rdos_inside( int from )
+{
+	for ( int i = from; i < stub_ntx; i++ )
+	{
+		const stub_tx_t *t = &stub_tx[i];
+		if ( t->hardReset || t->nobj != 1 || PD_HDR_TYPE( t->header ) != PD_DATA_REQUEST )
+			continue;
+		uint32_t rdo = t->obj[0];
+		uint8_t pos = RDO_POS( rdo );
+		pd_pdo_info_t info;
+		pd_pdo_decode( s_pe.pdo[pos - 1u], &info );
+		if ( info.kind != PDO_KIND_PPS )
+			continue;
+		uint16_t mv = RDO_PPS_MV( rdo ), ma = RDO_PPS_MA( rdo );
+		if ( ma > pd_pps_eff_max_ma( s_pe.pdo, s_pe.npdo, &s_pe.user, mv ) )
+		{
+			printf( "  PPS Request %u mV %u mA outside the limits\n", mv, ma );
+			return false;
+		}
+	}
+	return true;
+}
+
+static void limits( bool on, uint16_t minMv, uint16_t maxMv, uint16_t maxMa )
+{
+	pps_user_t u = { on, minMv, maxMv, maxMa };
+	pe_set_user_limits( &s_pe, &u );
+}
+
+// User limits in the policy (control panel D34, D36, D38, D42).
+static void test_policy_limits( void )
+{
+	pd_sel_t sel;
+	// PE_REQ_SAME: the active PPS set point sends nothing; it also
+	// cancels another pending target.
+	ready_pps();
+	int n = stub_ntx;
+	CHECK( pe_request_pps( &s_pe, 9000, 1500, &sel ) == PE_REQ_SAME && !s_pe.targetPending );
+	step();
+	CHECK( stub_ntx == n );
+	CHECK( pe_request_pps( &s_pe, 5000, 1500, &sel ) == PE_REQ_OK && s_pe.targetPending );
+	CHECK( pe_request_pps( &s_pe, 9000, 1500, &sel ) == PE_REQ_SAME && !s_pe.targetPending );
+	CHECK( s_pe.target.rdo == s_pe.active.rdo );
+	step();
+	CHECK( stub_ntx == n );
+	CHECK( pe_request_pps( &s_pe, 9000, 1450, &sel ) == PE_REQ_OK ); // another current: OK
+
+	// SEL_LIMIT: outside the limits (also when the charger has it).
+	ready_pps();
+	n = stub_ntx;
+	limits( true, 4000, 12000, 2000 );
+	CHECK( !s_pe.targetPending ); // 9.00 V 1.50 A is inside
+	CHECK( pe_request_pps( &s_pe, 9000, 2050, &sel ) == PE_REQ_REFUSED && sel.result == SEL_LIMIT );
+	CHECK( pe_request_pps( &s_pe, 12020, 1500, &sel ) == PE_REQ_REFUSED && sel.result == SEL_LIMIT );
+	CHECK( pe_request_pps( &s_pe, 3980, 1500, &sel ) == PE_REQ_REFUSED && sel.result == SEL_LIMIT );
+	CHECK( pe_request_pps( &s_pe, 11020, 1500, &sel ) == PE_REQ_REFUSED && sel.result == SEL_LIMIT );
+	CHECK( pe_request_pps( &s_pe, 9000, 2000, &sel ) == PE_REQ_OK );
+	limits( false, 4000, 12000, 2000 );
+	CHECK( pe_request_pps( &s_pe, 11020, 1500, &sel ) == PE_REQ_REFUSED && sel.result == SEL_V_RANGE );
+	limits( true, 4000, 12000, 2000 );
+	CHECK( pe_request_pps( &s_pe, 4000, 2000, &sel ) == PE_REQ_OK );
+	limits( false, 4000, 12000, 2000 ); // off: the charger range
+	CHECK( pe_request_pps( &s_pe, 9000, 2500, &sel ) == PE_REQ_OK );
+	step();
+	CHECK( rdos_inside( n ) );
+
+	// A lowered limit in PE_READY clamps the set point: max V, then max I.
+	ready_pps();
+	n = stub_ntx;
+	limits( true, LIM_V_LO, 7000, 5000 );
+	CHECK( s_pe.targetPending && s_pe.target.mv == 7000 && s_pe.target.ma == 1500 );
+	step();
+	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 5, 7000, 1500 ) );
+	accept_and_ready();
+	limits( true, LIM_V_LO, 7000, 1000 );
+	step();
+	CHECK( last_tx()->obj[0] == pd_rdo_pps( 5, 7000, 1000 ) );
+	accept_and_ready();
+	CHECK( s_pe.active.mv == 7000 && s_pe.active.ma == 1000 && rdos_inside( stub_ntx - 1 ) );
+	// A raised limit does not move the set point.
+	n = stub_ntx;
+	limits( true, LIM_V_LO, 11000, 3000 );
+	step();
+	CHECK( stub_ntx == n && !s_pe.targetPending );
+	// A min V above the set point moves it up.
+	limits( true, 8000, 11000, 3000 );
+	CHECK( s_pe.target.mv == 8000 && s_pe.target.ma == 1000 && s_pe.targetPending );
+	// D3 cut at the new voltage: 5.50 V 3.00 A, min V 6.00 V -> 2.75 A.
+	limits( false, 8000, 11000, 3000 );
+	step();
+	accept_and_ready();
+	console_exec( "set 5.5 3" );
+	step();
+	accept_and_ready();
+	CHECK( s_pe.active.mv == 5500 && s_pe.active.ma == 3000 );
+	limits( true, 6000, 11000, 5000 );
+	CHECK( s_pe.target.mv == 6000 && s_pe.target.ma == 2750 && s_pe.target.pos == 5 );
+
+	// A limit change in PE_WAIT_ACCEPT: the clamp goes after the PS_RDY.
+	ready_pps();
+	n = stub_ntx;
+	console_exec( "set 10 1.5" );
+	step();
+	CHECK( s_pe.state == PE_WAIT_ACCEPT );
+	limits( true, LIM_V_LO, 7000, 5000 );
+	accept_and_ready();
+	CHECK( s_pe.active.mv == 10000 && s_pe.targetPending );
+	step();
+	CHECK( last_tx()->obj[0] == pd_rdo_pps( 5, 7000, 1500 ) );
+	accept_and_ready();
+	CHECK( s_pe.active.mv == 7000 && !s_pe.targetPending );
+
+	// Wait retry: the limits changed during the Wait.
+	ready_pps();
+	console_exec( "set 10 1.5" );
+	step();
+	limits( true, LIM_V_LO, 7000, 5000 );
+	stub_rx_ctrl( PD_CTRL_WAIT );
+	step();
+	CHECK( s_pe.target.mv == 7000 );
+	stub_now += T_SINK_REQUEST_MS;
+	step();
+	CHECK( last_tx()->obj[0] == pd_rdo_pps( 5, 7000, 1500 ) );
+	accept_and_ready();
+
+	// Reject of the clamp Request: fixed 5 V, no loop.
+	ready_pps();
+	n = stub_ntx;
+	limits( true, LIM_V_LO, 7000, 5000 );
+	step();
+	CHECK( last_tx()->obj[0] == pd_rdo_pps( 5, 7000, 1500 ) );
+	stub_rx_ctrl( PD_CTRL_REJECT );
+	step();
+	CHECK( s_pe.target.kind == CT_FIXED && s_pe.targetPending );
+	step();
+	CHECK( last_tx()->obj[0] == 0x1104B12Cu );
+	accept_and_ready();
+	CHECK( s_pe.active.kind == CT_FIXED && !s_pe.targetPending );
+	stub_now += 20000;
+	step();
+	CHECK( stub_ntx == n + 2 && rdos_inside( n ) );
+
+	// Keep-alive time: the clamp goes, not the old set point.
+	ready_pps();
+	n = stub_ntx;
+	stub_now = s_pe.readyMs + T_PPS_KEEPALIVE_MS;
+	limits( true, LIM_V_LO, 8000, 5000 );
+	step();
+	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 5, 8000, 1500 ) );
+	accept_and_ready();
+	CHECK( s_pe.c.keepAlive == 0 && rdos_inside( n ) );
+
+	// New capabilities: the target goes into their effective range.
+	ready_pps();
+	n = stub_ntx;
+	limits( true, LIM_V_LO, 9000, 5000 );
+	give_caps( BENCH_PDO, 4, BENCH_CAPS_HDR ); // PPS up to 5.9 V only
+	step();
+	CHECK( last_tx()->obj[0] == pd_rdo_pps( 4, 5900, 1500 ) );
+	accept_and_ready();
+	CHECK( s_pe.active.mv == 5900 && rdos_inside( n ) );
+
+	// Empty effective range: fixed 5 V (D38).
+	ready_pps();
+	n = stub_ntx;
+	limits( true, 12000, 21000, 5000 );
+	CHECK( s_pe.target.kind == CT_FIXED && s_pe.targetPending );
+	step();
+	CHECK( last_tx()->obj[0] == 0x1104B12Cu );
+	accept_and_ready();
+	CHECK( pe_request_pps( &s_pe, 9000, 1500, &sel ) == PE_REQ_REFUSED && sel.result == SEL_LIMIT );
+	CHECK( rdos_inside( n ) );
+	(void)take_text();
+}
+
+// Shell: limit command, set replies, status and help lines (D34, D44).
+static void test_shell_limit( void )
+{
+	ready_pps();
+	console_exec( "limit" );
+	const char *t = take_text();
+	CHECK( strstr( t, "LIMIT off " ) != 0 && strstr( t, "(flash: saved)" ) != 0 );
+	CHECK( strstr( t, "RANGE charger 3.30V-11.00V max 3.00A, now " ) != 0 );
+
+	// Values: the switch stays off; then on.
+	console_exec( "limit 4.00 12.00 2.00" );
+	t = take_text();
+	CHECK( strstr( t, "OK limit off 4.00V-12.00V max 2.00A. Range now " ) != 0 );
+	CHECK( !s_pe.user.on && s_pe.user.maxMa == 2000 );
+	console_exec( "limit on" );
+	t = take_text();
+	CHECK( strstr( t, "OK limit on 4.00V-12.00V max 2.00A. Range now 4.00V-11.00V max 2.00A." ) != 0 );
+	CHECK( strstr( t, "set point cut" ) == 0 ); // 9.00 V 1.50 A is inside
+	CHECK( strstr( t, "(flash" ) == 0 );
+	console_exec( "limit" );
+	t = take_text();
+	CHECK( strstr( t, "LIMIT on 4.00V-12.00V max 2.00A (flash: pending)" ) != 0 );
+	CHECK( strstr( t, "now 4.00V-11.00V max 2.00A" ) != 0 );
+
+	// A cut: one more line.
+	console_exec( "limit 4 7 1.2" );
+	t = take_text();
+	CHECK( strstr( t, "OK limit on 4.00V-7.00V max 1.20A. Range now 4.00V-7.00V max 1.20A." ) != 0 );
+	CHECK( strstr( t, "OK set point cut to 7.00V 1.20A. Request pending." ) != 0 );
+	step();
+	CHECK( last_tx()->obj[0] == pd_rdo_pps( 5, 7000, 1200 ) );
+	accept_and_ready();
+
+	// Rounding toward the inside.
+	console_exec( "limit 4.01 11.99 2.049" );
+	t = take_text();
+	CHECK( strstr( t, "OK limit on 4.02V-11.98V max 2.00A" ) != 0 );
+
+	// Errors: nothing changes.
+	pps_user_t keep = s_pe.user;
+	console_exec( "limit 4 25 2" );
+	CHECK( strstr( take_text(), "REFUSED 25.00V: the limits go from " ) != 0 );
+	console_exec( "limit 4 12 0.5" );
+	CHECK( strstr( take_text(), "REFUSED 0.50A: 1.00A is the lowest current limit. Nothing changed." ) != 0 );
+	console_exec( "limit 4 12 6" );
+	CHECK( strstr( take_text(), "REFUSED 6.00A: the limits go from 1.00A to 5.00A. Nothing changed." ) != 0 );
+	console_exec( "limit 12 4 2" );
+	CHECK( strstr( take_text(), "REFUSED min V 12.00V is above max V 4.00V. Nothing changed." ) != 0 );
+	console_exec( "limit 1 4 2" );
+	t = take_text();
+	CHECK( strstr( t, "REFUSED 1.00V: the limits go from " ) != 0 );
+	CHECK( strstr( t, PPS_V_FLOOR_MV == 4000u ? "from 4.00V to 21.00V" : "from 3.30V to 21.00V" ) != 0 );
+	console_exec( "limit 4 12" );
+	CHECK( strstr( take_text(), "ERROR use: limit, limit on, limit off or limit <minV> <maxV> <maxA>, for example limit 4.00 12.00 2.00" ) != 0 );
+	CHECK( s_pe.user.on == keep.on && s_pe.user.minMv == keep.minMv && s_pe.user.maxMv == keep.maxMv &&
+		s_pe.user.maxMa == keep.maxMa );
+
+	// set outside the limits; set with the active set point (D34).
+	console_exec( "limit 4 11 2" );
+	(void)take_text();
+	int n = stub_ntx;
+	console_exec( "set 12 1.5" );
+	CHECK( strstr( take_text(), "REFUSED 12.00V 1.50A: outside the user limits 4.00V-11.00V max 2.00A (see limit). No Request sent." ) != 0 );
+	console_exec( "set 9 2.5" );
+	CHECK( strstr( take_text(), "outside the user limits" ) != 0 );
+	// Max V above the charger maximum: the effective range is the cut
+	// (D44 example).
+	console_exec( "limit 4 12 2" );
+	(void)take_text();
+	console_exec( "set 12 1.5" );
+	CHECK( strstr( take_text(), "REFUSED 12.00V 1.50A: outside the user limits 4.00V-11.00V max 2.00A (see limit). No Request sent." ) != 0 );
+	console_exec( "limit 4 11 2" );
+	(void)take_text();
+	console_exec( "set 7 1.2" );
+	CHECK( strstr( take_text(), "OK already PPS APDO5 7.00V 1.20A. No Request sent." ) != 0 );
+	step();
+	CHECK( stub_ntx == n );
+
+	// status and help lines.
+	console_exec( "status" );
+	CHECK( strstr( take_text(), "LIMIT on min_v=4.00 max_v=11.00 max_a=2.00 flash=pending" ) != 0 );
+	console_exec( "help" );
+	CHECK( strstr( take_text(), "  limit [on|off]  user limits; limit <minV> <maxV> <maxA> sets them" ) != 0 );
+
+	// Limits off: the charger range again; the values stay.
+	console_exec( "limit off" );
+	CHECK( strstr( take_text(), "OK limit off 4.00V-11.00V max 2.00A. Range now " ) != 0 );
+	CHECK( pe_request_pps( &s_pe, 9000, 2500, &( pd_sel_t ){ 0, 0, 0 } ) == PE_REQ_OK );
+
+	// Empty range: cut to fixed 5 V; limit shows "now no PPS".
+	ready_pps();
+	console_exec( "limit 12 21 5" );
+	console_exec( "limit on" );
+	t = take_text();
+	CHECK( strstr( t, "Range now no PPS." ) != 0 && strstr( t, "OK set point cut to fixed 5 V. Request pending." ) != 0 );
+	console_exec( "limit" );
+	CHECK( strstr( take_text(), "RANGE charger 3.30V-11.00V max 3.00A, now no PPS" ) != 0 );
+	// No PPS charger.
+	stub_reset();
+	out_init();
+	pe_init( &s_pe );
+	ctl_init( &s_pe, 0 );
+	console_exec( "limit" );
+	CHECK( strstr( take_text(), "RANGE charger no PPS" ) != 0 );
+}
+
+// pe_flash_ok() (control panel D42).
+static void test_policy_flash_ok( void )
+{
+	// No source: false for 2 s with no caps, then true.
+	stub_reset();
+	out_init();
+	pe_init( &s_pe );
+	stub_attached = false;
+	step();
+	CHECK( !pe_flash_ok( &s_pe, 1999 ) && pe_flash_ok( &s_pe, 2000 ) );
+	stub_attached = true;
+	stub_now = 3000;
+	step();
+	CHECK( s_pe.state == PE_WAIT_CAPS && !pe_flash_ok( &s_pe, stub_now + 1999 ) );
+	CHECK( pe_flash_ok( &s_pe, stub_now + 2000 ) );
+
+	// Fixed 5 V Ready: false for 100 ms after PS_RDY, then true.
+	bring_up();
+	uint32_t t = s_pe.readyMs;
+	CHECK( !pe_flash_ok( &s_pe, t + 99 ) && pe_flash_ok( &s_pe, t + 100 ) && pe_flash_ok( &s_pe, t + 60000 ) );
+	// Busy states and due work: false.
+	console_exec( "set 9 1.5" );
+	CHECK( !pe_flash_ok( &s_pe, stub_now + 200 ) ); // targetPending
+	step();
+	CHECK( s_pe.state == PE_WAIT_ACCEPT && !pe_flash_ok( &s_pe, stub_now + 200 ) );
+	stub_rx_ctrl( PD_CTRL_ACCEPT );
+	step();
+	CHECK( s_pe.state == PE_WAIT_PS_RDY && !pe_flash_ok( &s_pe, stub_now + 200 ) );
+	stub_rx_ctrl( PD_CTRL_PS_RDY );
+	step();
+	t = s_pe.readyMs;
+	// PPS: not within 500 ms before the keep-alive.
+	CHECK( pe_flash_ok( &s_pe, t + 100 ) && pe_flash_ok( &s_pe, t + T_PPS_KEEPALIVE_MS - 500 ) );
+	CHECK( !pe_flash_ok( &s_pe, t + T_PPS_KEEPALIVE_MS - 499 ) );
+	CHECK( ctl_scan() == PE_REQ_OK && !pe_flash_ok( &s_pe, t + 200 ) ); // srcCapDue
+	step();
+	CHECK( s_pe.state == PE_WAIT_SRC_CAP && !pe_flash_ok( &s_pe, stub_now + 200 ) );
+	(void)take_text();
+}
+
 // Number of Get_Source_Cap messages that the sink sent.
 static int n_get_src_cap( void )
 {
@@ -874,5 +1198,8 @@ int main( void )
 	test_scan_rules();
 	test_policy_caps_in_ready_discarded();
 	test_reduced_caps_once();
+	test_policy_limits();
+	test_policy_flash_ok();
+	test_shell_limit();
 	return test_summary();
 }
