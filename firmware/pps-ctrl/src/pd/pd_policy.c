@@ -397,6 +397,11 @@ static void handle_msg( pe_t *pe, const pd_msg_t *m, uint32_t now )
 		switch ( type )
 		{
 		case PD_DATA_SOURCE_CAP:
+			// PE_SNK_Evaluate_Capability (PD32 9.2.4.4). In PE_WAIT_CAPS, a
+			// discarded Request goes again in the next step; in PE_READY
+			// nothing would send it again.
+			if ( pe->state == PE_READY )
+				enter( pe, PE_WAIT_CAPS, now );
 			on_caps( pe, m, now );
 			return;
 		case PD_DATA_ALERT: // Responder: Recommended (PD32 Table 7.4). Only GoodCRC.

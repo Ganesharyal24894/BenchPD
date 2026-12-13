@@ -458,6 +458,45 @@ static void ready_pps( void )
 	(void)take_text();
 }
 
+// New Source_Capabilities in PE_READY: a discarded Request goes again in
+// the next step (impl-notes.md, design decision 1). Else the source waits
+// for it, its tSenderResponse runs out and it sends a Hard Reset.
+static void test_policy_caps_in_ready_discarded( void )
+{
+	// Fixed 5 V contract.
+	bring_up();
+	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
+	stub_txResult = PHY_TX_DISCARDED;
+	int n = stub_ntx;
+	step();
+	CHECK( stub_ntx == n + 1 && s_pe.capsReqDue ); // tried once, discarded
+	stub_txResult = PHY_TX_OK;
+	stub_now += 1;
+	step();
+	CHECK( stub_ntx == n + 2 && last_tx()->obj[0] == 0x1104B12Cu );
+	CHECK( s_pe.state == PE_WAIT_ACCEPT && !s_pe.capsReqDue );
+	accept_and_ready();
+	CHECK( s_pe.state == PE_READY && s_pe.active.kind == CT_FIXED );
+	CHECK( s_pe.c.hardResetTx == 0 && s_pe.c.softResetTx == 0 );
+
+	// PPS contract: the PPS Request goes again.
+	ready_pps();
+	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
+	stub_txResult = PHY_TX_DISCARDED;
+	n = stub_ntx;
+	step();
+	CHECK( stub_ntx == n + 1 && s_pe.capsReqDue );
+	stub_txResult = PHY_TX_OK;
+	stub_now += 1;
+	step();
+	CHECK( stub_ntx == n + 2 && last_tx()->obj[0] == 0x5103841Eu );
+	CHECK( s_pe.state == PE_WAIT_ACCEPT && !s_pe.capsReqDue );
+	accept_and_ready();
+	CHECK( s_pe.state == PE_READY && s_pe.active.kind == CT_PPS && s_pe.active.mv == 9000 );
+	CHECK( s_pe.c.hardResetTx == 0 && s_pe.c.softResetTx == 0 );
+	(void)take_text();
+}
+
 // Scan (Get_Source_Cap, PD32 9.2.4.12): request, answer, the set point
 // goes out again.
 static void test_scan_caps( void )
@@ -721,5 +760,6 @@ int main( void )
 	test_scan_caps();
 	test_scan_no_caps();
 	test_scan_rules();
+	test_policy_caps_in_ready_discarded();
 	return test_summary();
 }
