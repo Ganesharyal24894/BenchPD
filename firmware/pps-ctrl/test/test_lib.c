@@ -1,9 +1,11 @@
-// Host tests for src/lib: CRC-32, the output ring and the framebuffer.
+// Host tests for src/lib: CRC-32, the output ring, the 5x7 font and the
+// framebuffer (text, 7-seg, boxes, sync).
 // Build and run: "make test" in firmware/pps-ctrl/.
 
 #include <string.h>
 
 #include "lib/crc32.h"
+#include "lib/font5x7.h"
 #include "lib/gfx.h"
 #include "lib/out.h"
 #include "test.h"
@@ -69,80 +71,187 @@ static void test_out_ring( void )
 
 // ---------------------------------------------------------------- gfx
 
-// 'A' (0x41) in font_8x8.h: row bytes, MSB = left pixel.
-static const uint8_t GLYPH_A[8] = { 0x38, 0x6c, 0xc6, 0xfe, 0xc6, 0xc6, 0xc6, 0x00 };
+static gfx_t s_g;
+static gfx_t s_h;
 
-static bool glyph_px( unsigned col, unsigned row )
+// Glyph bytes in glcdfont.c (Adafruit GFX): 'A' and 'g' (descender in
+// bit 7).
+static const uint8_t GLYPH_A[5] = { 0x7c, 0x12, 0x11, 0x12, 0x7c };
+static const uint8_t GLYPH_g[5] = { 0x18, 0xa4, 0xa4, 0x9c, 0x78 };
+
+static int count_on( const gfx_t *g )
 {
-	return ( GLYPH_A[row] >> ( 7u - col ) ) & 1u;
+	int n = 0;
+	for ( unsigned y = 0; y < GFX_H; y++ )
+		for ( unsigned x = 0; x < GFX_W; x++ )
+			n += gfx_get( g, (uint8_t)x, (uint8_t)y );
+	return n;
 }
 
-static gfx_t s_g;
+static void test_font( void )
+{
+	CHECK( memcmp( &font5x7[( 'A' - 32 ) * 5], GLYPH_A, 5 ) == 0 );
+	CHECK( memcmp( &font5x7[( 'g' - 32 ) * 5], GLYPH_g, 5 ) == 0 );
+	static const uint8_t tilde[5] = { 0x02, 0x01, 0x02, 0x04, 0x02 };
+	CHECK( font5x7[0] == 0 && memcmp( &font5x7[94 * 5], tilde, 5 ) == 0 ); // ' ' and '~'
+	CHECK( sizeof( font5x7 ) == 475 );
+}
 
 static void test_gfx_text( void )
 {
 	gfx_init( &s_g );
-	CHECK( s_g.dirty == 0xFFFFFFFFu );
-	CHECK( !gfx_get( &s_g, 0, 0 ) && !gfx_get( &s_g, 127, 63 ) );
+	CHECK( s_g.dirty == 0xFFFFFFFFu && count_on( &s_g ) == 0 );
 
-	// Scale 1 at (0, 0): the rows of the font become column bytes.
+	// 'A' at (0, 0): the column bytes are the glyph bytes.
 	s_g.dirty = 0;
-	gfx_text( &s_g, 0, 0, "A", 1 );
-	int bad = 0;
-	for ( unsigned r = 0; r < 8; r++ )
-		for ( unsigned c = 0; c < 8; c++ )
-			bad += gfx_get( &s_g, (uint8_t)c, (uint8_t)r ) != glyph_px( c, r );
-	CHECK( bad == 0 );
-	CHECK( s_g.px[0][0] == 0x7C && s_g.px[0][1] == 0x7E && s_g.px[0][2] == 0x0B );
+	gfx_text( &s_g, 0, 0, "A", true );
+	CHECK( memcmp( &s_g.px[0][0], GLYPH_A, 5 ) == 0 && s_g.px[0][5] == 0 );
 	CHECK( s_g.dirty == GFX_CHUNK_BIT( 0, 0 ) );
-
-	// The same draw again changes no byte and marks no chunk.
+	// The same draw again marks no chunk.
 	s_g.dirty = 0;
-	gfx_text( &s_g, 0, 0, "A", 1 );
+	gfx_text( &s_g, 0, 0, "A", true );
 	CHECK( s_g.dirty == 0 );
 
-	// Scale 2 at (10, 20), not on a page edge: each font pixel is 2 x 2.
+	// 'g' at (40, 13), not on a page edge: 8 rows, bit 7 = row 20.
 	gfx_init( &s_g );
-	s_g.dirty = 0;
-	gfx_text( &s_g, 10, 20, "A", 2 );
+	gfx_text( &s_g, 40, 13, "g", true );
+	int bad = 0;
+	for ( unsigned c = 0; c < 5; c++ )
+		for ( unsigned r = 0; r < 8; r++ )
+			bad += gfx_get( &s_g, (uint8_t)( 40 + c ), (uint8_t)( 13 + r ) ) != ( ( GLYPH_g[c] >> r ) & 1u );
+	CHECK( bad == 0 && count_on( &s_g ) == 16 );
+	CHECK( gfx_get( &s_g, 41, 20 ) ); // descender
+	CHECK( s_g.dirty == 0xFFFFFFFFu );
+
+	// Advance 6: "AA" draws the second A at x 6.
+	gfx_init( &s_g );
+	gfx_text( &s_g, 10, 0, "AA", true );
+	CHECK( memcmp( &s_g.px[0][16], GLYPH_A, 5 ) == 0 && s_g.px[0][15] == 0 );
+	CHECK( gfx_text_w( "AA" ) == 12 && gfx_text_w( "" ) == 0 );
+	// A character outside 32-126 draws nothing and advances 6.
+	gfx_init( &s_g );
+	gfx_text( &s_g, 0, 0, "\001A\177", true );
+	CHECK( memcmp( &s_g.px[0][6], GLYPH_A, 5 ) == 0 && count_on( &s_g ) == 16 );
+
+	// Transparent: on a lit box, an "off" A clears only the glyph pixels.
+	gfx_init( &s_g );
+	gfx_fill( &s_g, 0, 0, 20, 8, true );
+	gfx_text( &s_g, 2, 0, "A", false );
 	bad = 0;
-	uint32_t want = 0;
-	for ( unsigned r = 0; r < 8; r++ )
-		for ( unsigned c = 0; c < 8; c++ )
-			for ( unsigned d = 0; d < 4; d++ )
+	for ( unsigned x = 0; x < 20; x++ )
+		for ( unsigned y = 0; y < 8; y++ )
+		{
+			bool glyph = x >= 2 && x < 7 && ( ( GLYPH_A[x - 2] >> y ) & 1u );
+			bad += gfx_get( &s_g, (uint8_t)x, (uint8_t)y ) == glyph;
+		}
+	CHECK( bad == 0 );
+	// An "on" text on a lit box changes nothing.
+	gfx_init( &s_g );
+	gfx_fill( &s_g, 0, 0, 20, 8, true );
+	s_g.dirty = 0;
+	gfx_text( &s_g, 2, 0, "A", true );
+	CHECK( s_g.dirty == 0 && count_on( &s_g ) == 160 );
+
+	// Clip at the right and bottom edges.
+	gfx_init( &s_g );
+	gfx_text( &s_g, 124, 60, "AA", true );
+	bad = 0;
+	for ( unsigned c = 0; c < 4; c++ )
+		for ( unsigned r = 0; r < 4; r++ )
+			bad += gfx_get( &s_g, (uint8_t)( 124 + c ), (uint8_t)( 60 + r ) ) != ( ( GLYPH_A[c] >> r ) & 1u );
+	CHECK( bad == 0 );
+	CHECK( s_g.px[0][0] == 0 && s_g.px[7][0] == 0 );
+	s_g.dirty = 0;
+	gfx_text( &s_g, 200, 70, "A", true );
+	CHECK( s_g.dirty == 0 );
+}
+
+// 7-seg pixel by the renderer rules (w 11, h 21, t 3), as a reference.
+static bool seg_px( const char *segs, int x, int y )
+{
+	for ( ; *segs; segs++ )
+		for ( int d = -1; d <= 1; d++ )
+		{
+			int ad = d < 0 ? -d : d;
+			char s = *segs;
+			if ( s == 'a' || s == 'g' || s == 'd' )
 			{
-				unsigned x = 10 + c * 2 + ( d & 1u ), y = 20 + r * 2 + ( d >> 1 );
-				bad += gfx_get( &s_g, (uint8_t)x, (uint8_t)y ) != glyph_px( c, r );
-				if ( glyph_px( c, r ) )
-					want |= GFX_CHUNK_BIT( y / 8u, x );
+				int cy = s == 'a' ? 1 : s == 'g' ? 10 : 19;
+				if ( y == cy + d && x >= 2 + ad && x < 9 - ad )
+					return true;
 			}
-	CHECK( bad == 0 );
-	CHECK( s_g.dirty == want && want == ( GFX_CHUNK_BIT( 2, 0 ) | GFX_CHUNK_BIT( 3, 0 ) | GFX_CHUNK_BIT( 4, 0 ) ) );
-	CHECK( !gfx_get( &s_g, 9, 24 ) && !gfx_get( &s_g, 26, 24 ) ); // outside the cell
+			else
+			{
+				int cx = ( s == 'f' || s == 'e' ) ? 1 : 9;
+				int ys = ( s == 'f' || s == 'b' ) ? 1 : 10, ye = ( s == 'f' || s == 'b' ) ? 10 : 19;
+				if ( x == cx + d && y >= ys + 1 + ad && y < ye - ad )
+					return true;
+			}
+		}
+	return false;
+}
 
-	// Opaque cell: a space clears the character.
-	gfx_text( &s_g, 10, 20, " ", 2 );
-	bad = 0;
-	for ( unsigned y = 0; y < GFX_H; y++ )
-		for ( unsigned x = 0; x < GFX_W; x++ )
-			bad += gfx_get( &s_g, (uint8_t)x, (uint8_t)y );
-	CHECK( bad == 0 );
-
-	// Clip at the right and bottom edge: no write outside the buffer.
+static void test_gfx_seg7( void )
+{
+	// '8': all segments.
 	gfx_init( &s_g );
-	gfx_text( &s_g, 124, 0, "AA", 1 );
+	gfx_seg7( &s_g, 3, 5, "8", true );
+	int bad = 0, n = 0;
+	for ( int y = 0; y < 21; y++ )
+		for ( int x = 0; x < 13; x++ )
+		{
+			bool want = x < 11 && seg_px( "abcdefg", x, y );
+			n += want;
+			bad += gfx_get( &s_g, (uint8_t)( 3 + x ), (uint8_t)( 5 + y ) ) != want;
+		}
+	CHECK( bad == 0 && n > 0 && count_on( &s_g ) == n );
+	// A corner of the bevel: (2, 0) off, (3, 0) on (segment a, row 0).
+	CHECK( !gfx_get( &s_g, 3 + 2, 5 + 0 ) && gfx_get( &s_g, 3 + 3, 5 + 0 ) );
+
+	// '.': 3 x 3 at x 1-3, rows 18-20; advance 5.
+	gfx_init( &s_g );
+	gfx_seg7( &s_g, 0, 0, ".", true );
+	CHECK( count_on( &s_g ) == 9 && gfx_get( &s_g, 1, 18 ) && gfx_get( &s_g, 3, 20 ) );
+	CHECK( !gfx_get( &s_g, 0, 18 ) && !gfx_get( &s_g, 4, 20 ) && !gfx_get( &s_g, 1, 17 ) );
+
+	// 'V': centre columns 1 + (y + 2) / 5 and 9 - (y + 2) / 5, 3 px wide.
+	// Reference: the renderer form rint(1 + y / 5) (no ties at y / 5).
+	gfx_init( &s_g );
+	gfx_seg7( &s_g, 0, 30, "V", true );
 	bad = 0;
-	for ( unsigned r = 0; r < 8; r++ )
-		for ( unsigned c = 0; c < 4; c++ )
-			bad += gfx_get( &s_g, (uint8_t)( 124 + c ), (uint8_t)r ) != glyph_px( c, r );
+	for ( int y = 0; y < 21; y++ )
+	{
+		int cl = (int)( 1.0 + y / 5.0 + 0.5 ), cr = (int)( 9.0 - y / 5.0 + 0.5 );
+		for ( int x = 0; x < 11; x++ )
+		{
+			bool want = ( x >= cl - 1 && x <= cl + 1 ) || ( x >= cr - 1 && x <= cr + 1 );
+			bad += gfx_get( &s_g, (uint8_t)x, (uint8_t)( 30 + y ) ) != want;
+		}
+	}
 	CHECK( bad == 0 );
-	CHECK( s_g.px[1][0] == 0 && s_g.px[0][0] == 0 ); // no wrap to the next row
-	gfx_text( &s_g, 0, 56, "A", 2 );                   // rows 56..71: half cut
-	CHECK( gfx_get( &s_g, 4, 56 ) == glyph_px( 2, 0 ) && gfx_get( &s_g, 0, 62 ) == glyph_px( 0, 3 ) );
-	s_g.dirty = 0;
-	gfx_text( &s_g, 200, 70, "A", 1 ); // all outside
-	CHECK( s_g.dirty == 0 );
-	CHECK( !gfx_get( &s_g, 200, 10 ) && !gfx_get( &s_g, 10, 200 ) );
+	CHECK( gfx_get( &s_g, 5, 50 ) && gfx_get( &s_g, 4, 50 ) && gfx_get( &s_g, 6, 50 ) ); // the tip
+
+	// Advances: "9.00V" = 13 + 5 + 13 + 13 + 13; the '0' after the '.' is
+	// at x 18.
+	CHECK( gfx_seg7_w( "9.00V" ) == 57 && gfx_seg7_w( "21.00V" ) == 70 && gfx_seg7_w( "." ) == 5 );
+	gfx_init( &s_g );
+	gfx_seg7( &s_g, 0, 0, "1.0", true );
+	CHECK( gfx_get( &s_g, 9, 5 ) && gfx_get( &s_g, 14, 18 ) && !gfx_get( &s_g, 13, 18 ) );
+	CHECK( gfx_get( &s_g, 18, 5 ) && gfx_get( &s_g, 20, 5 ) && !gfx_get( &s_g, 17, 5 ) );
+	// An unknown character draws nothing and advances 13.
+	gfx_init( &s_g );
+	gfx_seg7( &s_g, 0, 0, "x1", true );
+	CHECK( gfx_seg7_w( "x1" ) == 26 && gfx_get( &s_g, 13 + 9, 5 ) && count_on( &s_g ) > 0 );
+	CHECK( !gfx_get( &s_g, 9, 5 ) );
+	// Drawn off on a lit box: only the segment pixels go off.
+	gfx_init( &s_g );
+	gfx_fill( &s_g, 0, 0, 13, 21, true );
+	gfx_seg7( &s_g, 0, 0, "8", false );
+	CHECK( count_on( &s_g ) == 13 * 21 - n );
+	// Clip at the bottom: no write outside the buffer.
+	gfx_init( &s_g );
+	gfx_seg7( &s_g, 120, 50, "88", true );
+	CHECK( gfx_get( &s_g, 120 + 2, 50 + 1 ) && !gfx_get( &s_g, 0, 0 ) );
 }
 
 static void test_gfx_fill( void )
@@ -165,34 +274,79 @@ static void test_gfx_fill( void )
 	// Clear marks only the chunks that change.
 	gfx_clear( &s_g );
 	CHECK( s_g.dirty == ( GFX_CHUNK_BIT( 1, 40 ) | GFX_CHUNK_BIT( 7, 31 ) | GFX_CHUNK_BIT( 7, 32 ) ) );
-	CHECK( !gfx_get( &s_g, 40, 9 ) );
+	CHECK( count_on( &s_g ) == 0 );
 	s_g.dirty = 0;
 	gfx_clear( &s_g );
 	CHECK( s_g.dirty == 0 );
+	// A box over 3 pages: whole bytes in the middle page.
+	gfx_fill( &s_g, 10, 5, 4, 14, true );
+	CHECK( s_g.px[0][10] == 0xE0 && s_g.px[1][10] == 0xFF && s_g.px[2][13] == 0x07 );
+	CHECK( count_on( &s_g ) == 56 );
 
 	// Invert: all pixels of the box flip; twice gives the start.
-	gfx_text( &s_g, 0, 0, "A", 1 );
+	gfx_init( &s_g );
+	gfx_text( &s_g, 0, 0, "A", true );
 	gfx_invert( &s_g, 0, 0, 8, 8 );
-	int bad = 0;
-	for ( unsigned r = 0; r < 8; r++ )
-		for ( unsigned c = 0; c < 8; c++ )
-			bad += gfx_get( &s_g, (uint8_t)c, (uint8_t)r ) == glyph_px( c, r );
-	CHECK( bad == 0 );
-	CHECK( !gfx_get( &s_g, 8, 0 ) && !gfx_get( &s_g, 0, 8 ) );
+	CHECK( s_g.px[0][0] == (uint8_t)~GLYPH_A[0] && s_g.px[0][7] == 0xFF && s_g.px[0][8] == 0 );
 	gfx_invert( &s_g, 0, 0, 8, 8 );
-	CHECK( s_g.px[0][0] == 0x7C && s_g.px[0][1] == 0x7E );
+	CHECK( memcmp( &s_g.px[0][0], GLYPH_A, 5 ) == 0 && s_g.px[0][7] == 0 );
 	// Fill and invert are cut at the screen edge.
 	gfx_fill( &s_g, 120, 60, 20, 20, true );
 	CHECK( gfx_get( &s_g, 127, 63 ) && gfx_get( &s_g, 120, 60 ) && !gfx_get( &s_g, 119, 63 ) );
 	gfx_invert( &s_g, 120, 60, 20, 20 );
 	CHECK( !gfx_get( &s_g, 127, 63 ) && s_g.px[7][120] == 0 );
+
+	// Rounded box: 3 pixels off at each corner, the rest on.
+	gfx_init( &s_g );
+	gfx_fill_round( &s_g, 10, 20, 30, 10 );
+	CHECK( count_on( &s_g ) == 30 * 10 - 12 );
+	CHECK( !gfx_get( &s_g, 10, 20 ) && !gfx_get( &s_g, 11, 20 ) && !gfx_get( &s_g, 10, 21 ) );
+	CHECK( gfx_get( &s_g, 11, 21 ) && gfx_get( &s_g, 12, 20 ) && gfx_get( &s_g, 10, 22 ) );
+	CHECK( !gfx_get( &s_g, 39, 20 ) && !gfx_get( &s_g, 38, 20 ) && !gfx_get( &s_g, 39, 21 ) );
+	CHECK( !gfx_get( &s_g, 10, 29 ) && !gfx_get( &s_g, 11, 29 ) && !gfx_get( &s_g, 10, 28 ) );
+	CHECK( !gfx_get( &s_g, 39, 29 ) && !gfx_get( &s_g, 38, 29 ) && !gfx_get( &s_g, 39, 28 ) );
+	CHECK( gfx_get( &s_g, 38, 28 ) && !gfx_get( &s_g, 40, 25 ) && !gfx_get( &s_g, 25, 30 ) );
+	// Full-width bar at the top (the scan heading): corners at the edges.
+	gfx_init( &s_g );
+	gfx_fill_round( &s_g, 0, 0, GFX_W, 10 );
+	CHECK( count_on( &s_g ) == GFX_W * 10 - 12 && !gfx_get( &s_g, 127, 0 ) && gfx_get( &s_g, 127, 2 ) );
+}
+
+static void test_gfx_sync( void )
+{
+	// Sync copies the pixels and marks only the chunks whose bytes change.
+	gfx_init( &s_g );
+	gfx_init( &s_h );
+	s_g.dirty = 0;
+	gfx_sync( &s_g, &s_h );
+	CHECK( s_g.dirty == 0 );
+	gfx_text( &s_h, 70, 40, "A", true );
+	s_h.dirty = 0; // not used by sync
+	gfx_sync( &s_g, &s_h );
+	CHECK( s_g.dirty == GFX_CHUNK_BIT( 5, 70 ) && memcmp( s_g.px, s_h.px, sizeof( s_g.px ) ) == 0 );
+	// A redraw of the same pixels into a cleared back buffer: no chunk.
+	memset( s_h.px, 0, sizeof( s_h.px ) );
+	gfx_text( &s_h, 70, 40, "A", true );
+	s_g.dirty = 0;
+	gfx_sync( &s_g, &s_h );
+	CHECK( s_g.dirty == 0 );
+	// One pixel off in the A, one on at the last column: only their chunks.
+	CHECK( gfx_get( &s_h, 70, 42 ) );
+	gfx_fill( &s_h, 70, 42, 1, 1, false );
+	gfx_fill( &s_h, 127, 63, 1, 1, true );
+	gfx_sync( &s_g, &s_h );
+	CHECK( s_g.dirty == ( GFX_CHUNK_BIT( 5, 70 ) | GFX_CHUNK_BIT( 7, 127 ) ) );
+	CHECK( memcmp( s_g.px, s_h.px, sizeof( s_g.px ) ) == 0 );
 }
 
 int main( void )
 {
 	test_crc();
 	test_out_ring();
+	test_font();
 	test_gfx_text();
+	test_gfx_seg7();
 	test_gfx_fill();
+	test_gfx_sync();
 	return test_summary();
 }

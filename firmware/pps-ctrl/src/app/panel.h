@@ -23,11 +23,11 @@ void panel_init( uint32_t now );
 // One key event (keys_step()).
 void panel_key( const key_ev_t *ev, uint32_t now );
 
-// 1 s commit, scan result, then draw the screen into the framebuffer. A
-// line is drawn again only when its text changes.
+// 1 s commit, scan result, then draw the screen. The screen is drawn
+// again only when its model changes; only changed chunks get dirty.
 void panel_step( uint32_t now );
 
-// The framebuffer for the display driver.
+// The front buffer for the display driver.
 gfx_t *panel_gfx( void );
 
 #endif

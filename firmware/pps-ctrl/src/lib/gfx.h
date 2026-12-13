@@ -3,7 +3,11 @@
 // 8 pages of 128 column bytes; bit 0 of a byte is the top pixel of its
 // page. A byte that changes marks its chunk dirty: one dirty bit for each
 // GFX_CHUNK_COLS columns of one page. The display driver sends only dirty
-// chunks. No hardware access here.
+// chunks. No hardware access here. Integer arithmetic only.
+//
+// Text: Adafruit 5x7 (font5x7.h). Digits: 7-seg 11x21 with 3 px segments.
+// Both are transparent: they write only the glyph pixels, on or off.
+// Pixels outside the screen are cut.
 
 #ifndef LIB_GFX_H
 #define LIB_GFX_H
@@ -17,6 +21,12 @@
 #define GFX_CHUNK_COLS 32 // 4 chunks per page, 32 chunks in all
 #define GFX_CHUNKS_PER_PAGE ( GFX_W / GFX_CHUNK_COLS )
 
+// 7-seg glyph size.
+#define GFX_SEG7_W   11
+#define GFX_SEG7_H   21
+#define GFX_SEG7_ADV 13 // digit, A, V, unknown character
+#define GFX_SEG7_DOT 5  // '.'
+
 typedef struct
 {
 	uint8_t px[GFX_PAGES][GFX_W]; // column bytes, bit 0 = top pixel
@@ -29,16 +39,29 @@ typedef struct
 void gfx_init( gfx_t *g );  // all off, all chunks dirty
 void gfx_clear( gfx_t *g ); // all off; marks only changed chunks
 
-// Draw s with font_8x8.h at (x, y) in pixels. scale 1 = 8x8 pixels per
-// character, scale 2 = 16x16. The character cell is drawn opaque (the
-// pixels between the strokes go off). Pixels outside the screen are cut.
-void gfx_text( gfx_t *g, uint8_t x, uint8_t y, const char *s, uint8_t scale );
+// Draw s with the 5x7 font at (x, y), y = top row of the 8-row cell.
+// Advance 6 px. A character outside 32-126 draws nothing and advances
+// 6 px.
+void gfx_text( gfx_t *g, uint8_t x, uint8_t y, const char *s, bool on );
+uint8_t gfx_text_w( const char *s ); // 6 x characters
 
-// Set (on) or clear a rectangle of w x h pixels at (x, y).
+// Draw s with the 7-seg font: 0-9, A, V and '.'. Advance 13 px (5 for
+// '.'); another character draws nothing and advances 13 px.
+void gfx_seg7( gfx_t *g, uint8_t x, uint8_t y, const char *s, bool on );
+uint8_t gfx_seg7_w( const char *s ); // sum of the advances
+
+// Set (on) or clear a box of w x h pixels at (x, y).
 void gfx_fill( gfx_t *g, uint8_t x, uint8_t y, uint8_t w, uint8_t h, bool on );
 
-// Invert a rectangle of w x h pixels at (x, y).
+// Set a box with radius-2 corners: 3 pixels stay off at each corner.
+void gfx_fill_round( gfx_t *g, uint8_t x, uint8_t y, uint8_t w, uint8_t h );
+
+// Invert a box of w x h pixels at (x, y).
 void gfx_invert( gfx_t *g, uint8_t x, uint8_t y, uint8_t w, uint8_t h );
+
+// Copy the pixels of src into dst; mark only the chunks of dst whose
+// bytes change. src->dirty is not used.
+void gfx_sync( gfx_t *dst, const gfx_t *src );
 
 // Pixel value; false outside the screen.
 bool gfx_get( const gfx_t *g, uint8_t x, uint8_t y );

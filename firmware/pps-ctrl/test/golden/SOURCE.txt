@@ -1,0 +1,45 @@
+Golden frames of the control panel (plan step 4b, decision D29)
+
+Canvas: home screens (H4 with the 3-line state block) from version
+1797168076-4d12; Set V/I and scan screens from version 1797166530-2703
+(no change between the two). Both approved by the owner, 2026-12-13.
+The Limits frames of the renderer are not golden (not in step 4b).
+Renderer: firmware/hwtest/uimock/render.c (not in git), with a second
+screen table for the golden-only frames. sha256 of that render.c:
+346191854b55b96e63f0773de371e84824c3987a5b570132c75d077f633d827d
+Date: 2026-12-13.
+
+Commands:
+  make -C firmware/hwtest/uimock
+    (./render out out-golden: canvas frames in out/, golden-only frames
+    in out-golden/)
+  then copy, unchanged:
+    out/<id>.pbm for the 13 canvas frames:
+      home-h4-side-state-one-row, home-h4-cursor-scan,
+      setvi-v-selected-rounded, setvi-i-selected, setvi-start-5v,
+      setvi-worst-21v, scan-scanning, scan-owner-5-pdos,
+      scan-full-7-pdos, scan-full-7-pdos-end, scan-no-answer,
+      scan-not-supported, scan-waiting
+    out-golden/<id>.pbm for the 18 golden-only frames:
+      home-h4-waiting, home-h4-5v-fixed, home-h4-refused (fixed 5 V
+      contract), home-h4-refused-pps (PPS 9 V contract), home-h4-pending,
+      home-h4-worst-21v, setvi-no-pps, and the floor 0 twins (suffix -f0)
+      of the frames with a range text.
+      (The 5 home-h4 state frames are also canvas frames in out/; both
+      copies are byte-equal.)
+
+Format: plain PBM (P1, 128 64, then 64 rows of 128 characters 0 or 1;
+1 = lit pixel).
+
+REFUSED (owner decision, D18 normal case): after a refusal the big digits
+follow the target again.
+
+Floors: the canvas frames and the frames with no suffix show the floor
+4000 range (4.0-11.0V, 4.0-21.0V); the -f0 twins show the floor 0 range
+(3.3-11.0V, 3.3-21.0V). test_host_panel (floor 0) compares the -f0
+frames, test_host_panel_floor4000 the floor 4000 frames; both compare the
+frames with no range text (home-h4-waiting, setvi-no-pps, scan-*).
+
+Rule: never edit a .pbm by hand. A golden file changes only after an
+owner-approved canvas change; then run render.c again, copy the frames
+and update this file.

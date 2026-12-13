@@ -60,8 +60,12 @@ $(TARGET).elf : $(HDRS) Makefile
 # The project files get -Wextra -Werror. ch32fun.c does not (it is pinned
 # and gives -Wextra warnings), so this is a separate compile without output.
 LOCAL_C := main.c $(ADDITIONAL_C_FILES)
-strict : $(LOCAL_C) $(HDRS)
-	$(PREFIX)-gcc -fsyntax-only $(CFLAGS) -Wextra -Werror $(LOCAL_C)
+# The control panel sources are not in the image before step 5 of the
+# control panel plan; the strict check compiles them with the firmware
+# compiler and flags (control panel D31).
+UI_C := src/lib/gfx.c src/lib/font5x7.c src/app/keys.c src/app/view.c src/app/panel.c
+strict : $(LOCAL_C) $(UI_C) $(HDRS)
+	$(PREFIX)-gcc -fsyntax-only $(CFLAGS) -Wextra -Werror $(LOCAL_C) $(UI_C)
 
 check : strict $(TARGET).bin
 	NM=$(PREFIX)-nm ./check_pps.sh . $(TARGET).elf
@@ -84,17 +88,15 @@ attach : $(MINICHLINK)/minichlink
 # Host tests (no board, no device access). One binary per layer; each
 # links only the sources of its layers, so a hidden dependency gives a
 # link error.
-SRC_LIB := src/lib/crc32.c src/lib/out.c src/lib/gfx.c
+SRC_LIB := src/lib/crc32.c src/lib/out.c src/lib/gfx.c src/lib/font5x7.c
 SRC_PD  := src/pd/pd_msg.c src/pd/pps_limits.c src/pd/pd_policy.c
 SRC_APP := src/app/cmd.c src/app/ctl.c src/app/report.c src/app/console.c src/app/keys.c \
 	src/app/view.c src/app/panel.c
 SRC_BOARD := src/board/board.c src/board/pd_phy.c src/board/sdi.c
 
 HOST_CC ?= cc
-# ../ch32fun/extralibs: font_8x8.h for src/lib/gfx.c (data only). The
-# firmware build has this path from ch32fun.mk.
 HOST_CFLAGS := -std=gnu11 -Wall -Wextra -Werror -O1 -DHOST_TEST \
-	-DFW_VERSION='"host"' -Isrc -Itest -I../ch32fun/extralibs
+	-DFW_VERSION='"host"' -Isrc -Itest
 HOST_TESTS := lib pd_msg pps_limits cmd sink keys panel \
 	pps_limits_floor4000 sink_floor4000 panel_floor4000
 
@@ -107,8 +109,9 @@ TEST_SRC_sink       := test/test_sink.c test/test.c test/sink_fixture.c test/fak
 TEST_SRC_keys       := test/test_keys.c test/test.c src/app/keys.c
 TEST_SRC_panel      := test/test_panel.c test/test.c test/sink_fixture.c test/fakes/stub_phy.c \
 	$(SRC_LIB) $(SRC_PD) $(SRC_APP)
-# Extra compiler options per binary. The panel test adds a menu item.
-TEST_CFLAGS_panel   := -DPANEL_TEST_ITEM
+# Extra compiler options per binary. The panel test adds a menu item and
+# reads the golden frames (control panel D29) from test/golden.
+TEST_CFLAGS_panel   := -DPANEL_TEST_ITEM -DGOLDEN_DIR='"test/golden"'
 
 # The binaries with floor branches in their tests run again with the
 # voltage floor 4000 mV (make PPS_V_FLOOR_MV=4000).

@@ -59,18 +59,21 @@ static line_t begin( char *out )
 	return l;
 }
 
-void view_contract( const pe_t *pe, int lastUserResult, char out[VIEW_MAX + 1] )
+void view_contract( const pe_t *pe, int lastUserResult, char st[VIEW_MAX + 1], char cv[VIEW_MAX + 1],
+	char ci[VIEW_MAX + 1] )
 {
-	line_t l = begin( out );
+	line_t l = begin( st );
+	line_t v = begin( cv );
+	line_t i = begin( ci );
+	if ( pe->active.kind != CT_NONE )
+	{
+		put_milli( &v, pe->active.mv, 2, "V" );
+		put_milli( &i, pe->active.ma, 2, "A" );
+	}
 	if ( lastUserResult == PE_REQ_REFUSED || lastUserResult == PE_REQ_REV20 )
 		put_s( &l, "REFUSED" );
 	else if ( pe->active.kind == CT_PPS )
-	{
-		put_s( &l, "PPS " );
-		put_milli( &l, pe->active.mv, 2, "V" );
-		if ( !pe->targetPending )
-			put_s( &l, " OK" );
-	}
+		put_s( &l, pe->targetPending ? "PPS" : "PPS OK" );
 	else if ( pe->active.kind == CT_FIXED )
 		put_s( &l, "5V fixed" ); // the only fixed PDO that this firmware requests
 	else
@@ -89,17 +92,19 @@ void view_amps( uint16_t ma, char out[VIEW_MAX + 1] )
 	put_milli( &l, ma, 2, "A" );
 }
 
-void view_range( const pps_range_t *r, char out[VIEW_MAX + 1] )
+void view_range( const pps_range_t *r, char l1[VIEW_MAX + 1], char l2[VIEW_MAX + 1] )
 {
-	line_t l = begin( out );
+	line_t l = begin( l1 );
+	line_t m = begin( l2 );
 	if ( !r->any )
 	{
 		put_s( &l, "no PPS" );
 		return;
 	}
 	put_milli( &l, ( r->minMv + 99u ) / 100u * 100u, 1, "-" );
-	put_milli( &l, r->maxMv, 1, "V " );
-	put_milli( &l, r->maxMa, 2, "A" );
+	put_milli( &l, r->maxMv, 1, "V" );
+	put_s( &m, "max " );
+	put_milli( &m, r->maxMa, 2, "A" );
 }
 
 void view_pdo( uint32_t pdo, char out[VIEW_MAX + 1] )
