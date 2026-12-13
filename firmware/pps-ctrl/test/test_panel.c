@@ -173,10 +173,22 @@ static uint8_t centre_ink( const char *s )
 	return (uint8_t)( ( GFX_W - ( gfx_text_w( s ) - 1 ) ) / 2 );
 }
 
-// Home: V (7-seg at 2, 0) and I (7-seg at 2, 27).
+// The full-screen home (D58): the rule at y 31 in place of y 27.
+static bool is_full( void )
+{
+	return gfx_get( panel_gfx(), 100, 31 ) && !gfx_get( panel_gfx(), 100, 27 );
+}
+
+// Home: V (7-seg at 2, 0) and I (7-seg at 2, 27); full home: 11x27 at
+// (2, 1) and (2, 36).
 static bool home_v( const char *t )
 {
 	gfx_init( &s_want );
+	if ( is_full() )
+	{
+		gfx_seg7_h( &s_want, 2, 1, t, true, GFX_SEG7_H27 );
+		return said( box_eq( 0, 0, 72, 31 ), "full home V", t, 0 );
+	}
 	gfx_seg7( &s_want, 2, 0, t, true );
 	return said( box_eq( 0, 0, 72, 22 ), "home V", t, 0 );
 }
@@ -184,18 +196,35 @@ static bool home_v( const char *t )
 static bool home_i( const char *t )
 {
 	gfx_init( &s_want );
+	if ( is_full() )
+	{
+		gfx_seg7_h( &s_want, 2, 36, t, true, GFX_SEG7_H27 );
+		return said( box_eq( 0, 31, 72, 64 ), "full home I", t, 0 );
+	}
 	gfx_seg7( &s_want, 2, 27, t, true );
 	return said( box_eq( 0, 22, 72, 49 ), "home I", t, 0 );
 }
 
+// The M tag (D56) on home: H4 at (61, 28), full home at (61, 39); CL:
+// x 58.
+static bool m_tag( void )
+{
+	return gfx_get( panel_gfx(), 65, is_full() ? 41 : 30 ) && !gfx_get( panel_gfx(), 59, is_full() ? 41 : 30 );
+}
+static bool cl_tag( void )
+{
+	return gfx_get( panel_gfx(), 59, is_full() ? 41 : 30 );
+}
+
 // Home right column: status word (74, 0), contract voltage (74, 9) and
-// current (74, 18).
+// current (74, 18); full home: y 2, 11, 20.
 static bool state_is( const char *st, const char *cv, const char *ci )
 {
 	gfx_init( &s_want );
-	gfx_text( &s_want, 74, 0, st, true );
-	gfx_text( &s_want, 74, 9, cv, true );
-	gfx_text( &s_want, 74, 18, ci, true );
+	int y = is_full() ? 2 : 0;
+	gfx_text( &s_want, 74, (uint8_t)y, st, true );
+	gfx_text( &s_want, 74, (uint8_t)( y + 9 ), cv, true );
+	gfx_text( &s_want, 74, (uint8_t)( y + 18 ), ci, true );
 	bool ok = box_eq( 74, 0, 128, 27 );
 	if ( !ok )
 		printf( "  state is not \"%s\" / \"%s\" / \"%s\"\n", st, cv, ci );
@@ -334,7 +363,7 @@ static bool scan_list_is( const char *const *rows, int n, int focus, int first )
 // (heading).
 static bool on_home( void )
 {
-	return gfx_get( panel_gfx(), 100, 27 ) && !gfx_get( panel_gfx(), 64, 0 );
+	return ( gfx_get( panel_gfx(), 100, 27 ) || is_full() ) && !gfx_get( panel_gfx(), 64, 0 );
 }
 
 static bool on_setvi( void )
@@ -994,6 +1023,57 @@ static void g_rbm_noanswer( void )
 	CHECK( s_pe.ppsStResult == PST_TIMEOUT );
 }
 
+#define STM_BENCH  0 // V FFFFh, I FFh (owner charger)
+#define STM_DATA   1 // 8.94 V, 1.30 A, CV
+#define STM_CL     2 // 8.94 V, 1.30 A, CL
+#define STM_NOTSUP 3 // Not_Supported
+#define STM_MUTE   4 // no answer
+#define STM_VONLY  5
+#define STM_IONLY  6
+#define STM_610CL  7 // 6.10 V, 1.50 A, CL
+static int s_stMode;
+static int s_nChk;            // Get_PPS_Status count
+static uint32_t s_chkMs[128]; // their times
+static void drive( uint8_t raw, uint32_t ms );
+
+// Full-screen home (D58): no key for PANEL_ROW_MS on home; the source
+// answers Requests and PPS status checks (s_stMode).
+static void hide( void )
+{
+	keys_init( 0, stub_now );
+	drive( 0, PANEL_ROW_MS + 1 ); // the row hides at 5000 ms
+}
+static void gf_ok( void ) { g_own_9v(); hide(); }
+static void gf_worst( void ) { g_full_21v(); hide(); }
+static void gf_fixed( void ) { start_5v(); hide(); }
+static void gf_refused( void ) { g_home_refused(); hide(); }
+static void gf_refused_pps( void ) { g_home_refused_pps(); hide(); }
+static void gf_limited( void ) { g_limited(); hide(); }
+static void gf_waiting( void ) { g_home_waiting(); hide(); }
+static void gf_limited_empty( void ) { g_home_limited_empty(); hide(); }
+// Pending: Rp = SinkTxNG, so the 10.00 V Request waits.
+static void gf_pending( void )
+{
+	g_own_9v();
+	stub_txOk = false;
+	console_exec( "set 10 1.5" );
+	hide();
+	CHECK( s_pe.targetPending && s_pe.active.mv == 9000 );
+	stub_txOk = true;
+	(void)take_text();
+}
+static void gf_rb_at( int mode )
+{
+	s_stMode = mode;
+	console_exec( "readback on" );
+	hide();
+	(void)take_text();
+}
+static void gf_rb( void ) { g_own_9v(); gf_rb_at( STM_DATA ); }
+static void gf_rb_cl( void ) { g_own_9v(); gf_rb_at( STM_610CL ); }
+static void gf_rb_lim( void ) { g_limited(); gf_rb_at( STM_DATA ); }
+static void gf_rb_cl_lim( void ) { g_limited(); gf_rb_at( STM_610CL ); }
+
 typedef struct
 {
 	const char *id;
@@ -1086,6 +1166,28 @@ static const golden_t s_golden[] = {
 	{ "readback-menu-not-supported", FL_ANY, g_rbm_notsup },
 	{ "readback-menu-no-answer", FL_ANY, g_rbm_noanswer },
 	{ "readback-menu-v-only", FL_ANY, g_rbm_vonly },
+	// Step 4d part 2 (D58): the full-screen home (11x27 digits).
+	{ "home-full-pps-ok", FL_4000, gf_ok },
+	{ "home-full-pps-ok-f0", FL_0, gf_ok },
+	{ "home-full-worst-21v", FL_4000, gf_worst },
+	{ "home-full-worst-21v-f0", FL_0, gf_worst },
+	{ "home-full-5v-fixed", FL_4000, gf_fixed },
+	{ "home-full-5v-fixed-f0", FL_0, gf_fixed },
+	{ "home-full-refused", FL_4000, gf_refused },
+	{ "home-full-refused-f0", FL_0, gf_refused },
+	{ "home-full-refused-pps", FL_4000, gf_refused_pps },
+	{ "home-full-refused-pps-f0", FL_0, gf_refused_pps },
+	{ "home-full-pending", FL_4000, gf_pending },
+	{ "home-full-pending-f0", FL_0, gf_pending },
+	{ "home-full-readback", FL_4000, gf_rb },
+	{ "home-full-readback-f0", FL_0, gf_rb },
+	{ "home-full-readback-cl", FL_4000, gf_rb_cl },
+	{ "home-full-readback-cl-f0", FL_0, gf_rb_cl },
+	{ "home-full-limited", FL_ANY, gf_limited },
+	{ "home-full-readback-limited", FL_ANY, gf_rb_lim },
+	{ "home-full-readback-cl-limited", FL_ANY, gf_rb_cl_lim },
+	{ "home-full-waiting", FL_ANY, gf_waiting },
+	{ "home-full-limited-empty", FL_ANY, gf_limited_empty },
 };
 #define N_GOLDEN ( (int)( sizeof( s_golden ) / sizeof( s_golden[0] ) ) )
 
@@ -1153,9 +1255,9 @@ static void test_goldens( void )
 		CHECK( golden_eq( s_golden[i].id ) );
 		compared++;
 	}
-	// 37 frames for both floors, 21 per floor.
+	// 42 frames for both floors, 29 per floor.
 	if ( PPS_V_FLOOR_MV == 0u || PPS_V_FLOOR_MV == 4000u )
-		CHECK( compared == 58 );
+		CHECK( compared == 71 );
 	printf( "golden frames compared: %d (floor %u)\n", compared, (unsigned)PPS_V_FLOOR_MV );
 	(void)take_text();
 }
@@ -1997,16 +2099,6 @@ static void test_keys_model_a( void )
 
 // Source for the 4d tests: answers Requests (Accept, PS_RDY) and
 // Get_PPS_Status (s_stMode); keys through the real key layer.
-#define STM_BENCH  0 // V FFFFh, I FFh (owner charger)
-#define STM_DATA   1 // 8.94 V, 1.30 A, CV
-#define STM_CL     2 // 8.94 V, 1.30 A, CL
-#define STM_NOTSUP 3 // Not_Supported
-#define STM_MUTE   4 // no answer
-#define STM_VONLY  5
-#define STM_IONLY  6
-static int s_stMode;
-static int s_nChk;            // Get_PPS_Status count
-static uint32_t s_chkMs[128]; // their times
 static void drive( uint8_t raw, uint32_t ms )
 {
 	for ( uint32_t i = 0; i < ms; i++ )
@@ -2027,8 +2119,8 @@ static void drive( uint8_t raw, uint32_t ms )
 			}
 		if ( s_pe.state == PE_WAIT_PPS_ST && stub_ntx > n )
 		{
-			static const uint32_t st[7][2] = { { ST_BENCH }, { ST_894 }, { ST_894CL }, { 0, 0 }, { 0, 0 },
-				{ ST_VONLY }, { 0xffff8004u, 0x0000001au } };
+			static const uint32_t st[8][2] = { { ST_BENCH }, { ST_894 }, { ST_894CL }, { 0, 0 }, { 0, 0 },
+				{ ST_VONLY }, { 0xffff8004u, 0x0000001au }, { ST_610CL } };
 			if ( s_stMode == STM_NOTSUP )
 				stub_rx_ctrl( PD_CTRL_NOT_SUPPORTED );
 			else if ( s_stMode != STM_MUTE )
@@ -2060,14 +2152,6 @@ static void use_slot( int k )
 	keys( KEY_BACK, KEV_SHORT, k - 1 );
 	key( KEY_FWD, KEV_LONG );
 	key( KEY_FWD, KEV_LONG );
-}
-
-// Home I digits only (x 0-57): a tag can show beside them.
-static bool home_i_tag( const char *t )
-{
-	gfx_init( &s_want );
-	gfx_seg7( &s_want, 2, 27, t, true );
-	return said( box_eq( 0, 22, 58, 49 ), "home I", t, 0 );
 }
 
 static void test_presets_panel( void )
@@ -2269,7 +2353,7 @@ static void test_readback_panel( void )
 	CHECK( s_nChk == 6 ); // at once (the last end is old), then each 1002 ms
 	for ( int i = 1; i < s_nChk; i++ )
 		CHECK( s_chkMs[i] - s_chkMs[i - 1] >= 1001u && s_chkMs[i] - s_chkMs[i - 1] <= 1003u );
-	CHECK( home_v( "8.94V" ) && home_i_tag( "1.30A" ) && state_is( "PPS OK", "9.00V", "1.50A" ) );
+	CHECK( home_v( "8.94V" ) && state_is( "PPS OK", "9.00V", "1.50A" ) && m_tag() );
 	// No flicker: the measured digits stay while the next check is open.
 	panel_gfx()->dirty = 0;
 	bool open = false, kept = true;
@@ -2283,18 +2367,18 @@ static void test_readback_panel( void )
 		}
 	}
 	CHECK( open && kept && panel_gfx()->dirty == 0 );
-	CHECK( gfx_get( panel_gfx(), 65, 30 ) && !gfx_get( panel_gfx(), 65, 40 ) ); // M, no L
+	CHECK( m_tag() && !gfx_get( panel_gfx(), 65, is_full() ? 53 : 40 ) ); // M, no L
 	CHECK( s_pe.c.hardResetTx == 0 && s_pe.c.softResetTx == 0 && s_pe.c.protocolErr == 0 );
 	// CL replaces M.
 	s_stMode = STM_CL;
 	drive( 0, 1100 );
-	CHECK( gfx_get( panel_gfx(), 59, 30 ) );
+	CHECK( cl_tag() );
 	// Old data after a new contract: the set point.
 	s_stMode = STM_MUTE;
 	console_exec( "set 8 1.5" );
 	drive( 0, 30 );
 	CHECK( s_pe.active.mv == 8000 && home_v( "8.00V" ) && home_i( "1.50A" ) );
-	CHECK( !gfx_get( panel_gfx(), 65, 30 ) && !gfx_get( panel_gfx(), 59, 30 ) );
+	CHECK( !m_tag() && !cl_tag() );
 	// 3 timeouts in a row: the poll stops.
 	s_nChk = 0;
 	drive( 0, 8000 );
@@ -2325,10 +2409,10 @@ static void test_readback_panel( void )
 	key( KEY_FWD, KEV_LONG ); // on: one check
 	key( KEY_BACK, KEV_LONG );
 	drive( 0, 2500 );
-	CHECK( s_nChk >= 4 && home_v( "8.00V" ) && !gfx_get( panel_gfx(), 65, 30 ) ); // V only: set point
+	CHECK( s_nChk >= 4 && home_v( "8.00V" ) && !m_tag() ); // V only: set point
 	s_stMode = STM_IONLY;
 	drive( 0, 2500 );
-	CHECK( home_v( "8.00V" ) && home_i( "1.50A" ) && !gfx_get( panel_gfx(), 65, 30 ) );
+	CHECK( home_v( "8.00V" ) && home_i( "1.50A" ) && !m_tag() );
 	// "Show on home" off: no poll, the set point.
 	s_stMode = STM_DATA;
 	drive( 0, 1100 );
@@ -2417,6 +2501,72 @@ static void test_dim( void )
 	(void)take_text();
 }
 
+// Home menu row hide and the full-screen home (D58).
+static void test_row_hide( void )
+{
+	// At boot the row shows, then hides after 5 s: full home.
+	start_5v();
+	keys_init( 0, stub_now );
+	drive( 0, PANEL_ROW_MS ); // passes to t0 + 4999 ms
+	CHECK( !is_full() && menu_is( "Scan charger" ) );
+	drive( 0, 1 );
+	CHECK( is_full() && golden_eq( PPS_V_FLOOR_MV == 4000u ? "home-full-5v-fixed" : "home-full-5v-fixed-f0" ) );
+	CHECK( no_redraw() );
+	// The first press only shows the row: a hold of 1 s opens nothing.
+	drive( KEYS_RAW_FWD, 1000 );
+	drive( 0, 100 );
+	CHECK( !is_full() && on_home() && menu_is( "Scan charger" ) );
+	drive( KEYS_RAW_FWD, 100 ); // the next press acts
+	drive( 0, 100 );
+	CHECK( menu_is( "Set V/I" ) );
+	// A short press while hidden: no menu move; the 5 s start again.
+	drive( 0, PANEL_ROW_MS );
+	CHECK( is_full() );
+	drive( KEYS_RAW_FWD, 100 );
+	drive( 0, PANEL_ROW_MS - 200 );
+	CHECK( !is_full() && menu_is( "Set V/I" ) );
+	drive( 0, 300 ); // 5 s after the release (and the 20 ms debounce)
+	CHECK( is_full() );
+	// Another screen: no hide there; back home: the row shows for 5 s.
+	drive( KEYS_RAW_FWD, 100 );
+	drive( 0, 100 );
+	drive( KEYS_RAW_FWD, 1000 ); // open Set V/I
+	drive( 0, 2 * PANEL_ROW_MS );
+	CHECK( on_setvi() );
+	drive( KEYS_RAW_BACK, 1000 ); // home
+	drive( 0, PANEL_ROW_MS - 100 );
+	CHECK( on_home() && !is_full() && menu_is( "Set V/I" ) );
+	drive( 0, 200 );
+	CHECK( is_full() );
+	// Dimmed and hidden: one press wakes and shows the row.
+	drive( 0, PANEL_DIM_MS );
+	CHECK( panel_dim() && is_full() );
+	drive( KEYS_RAW_BACK, 100 );
+	drive( 0, 100 );
+	CHECK( !panel_dim() && !is_full() && menu_is( "Set V/I" ) );
+	// A wake event (Hard Reset) does not show the row.
+	drive( 0, PANEL_DIM_MS );
+	CHECK( panel_dim() && is_full() );
+	stub_hardResets = 1;
+	drive( 0, 1 );
+	CHECK( !panel_dim() && is_full() );
+	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
+	drive( 0, 100 );
+	(void)take_text();
+
+	// Use of a preset goes home with the row shown.
+	g_own_9v();
+	keys_init( 0, stub_now );
+	open_item( "Presets" );
+	keys( KEY_BACK, KEV_SHORT, 1 );
+	key( KEY_FWD, KEV_LONG );
+	key( KEY_FWD, KEV_LONG );
+	CHECK( on_home() && !is_full() );
+	drive( 0, PANEL_ROW_MS + 1 );
+	CHECK( is_full() && s_pe.active.mv == 4200 );
+	(void)take_text();
+}
+
 int main( void )
 {
 	test_view();
@@ -2437,5 +2587,6 @@ int main( void )
 	test_presets_panel();
 	test_readback_panel();
 	test_dim();
+	test_row_hide();
 	return test_summary();
 }

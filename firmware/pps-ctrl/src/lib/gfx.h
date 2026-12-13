@@ -24,6 +24,7 @@
 // 7-seg glyph size.
 #define GFX_SEG7_W   11
 #define GFX_SEG7_H   21
+#define GFX_SEG7_H27 27 // the tall form of the full-screen home (D58)
 #define GFX_SEG7_ADV 13 // digit, A, V, unknown character
 #define GFX_SEG7_DOT 5  // '.'
 
@@ -56,6 +57,9 @@ void gfx_pointer( gfx_t *g, uint8_t x, uint8_t ymid );
 // Draw s with the 7-seg font: 0-9, A, V and '.'. Advance 13 px (5 for
 // '.'); another character draws nothing and advances 13 px.
 void gfx_seg7( gfx_t *g, uint8_t x, uint8_t y, const char *s, bool on );
+// The same with the height h (GFX_SEG7_H or GFX_SEG7_H27; width,
+// segment thickness and advances stay): rows a 1, g h / 2, d h - 2.
+void gfx_seg7_h( gfx_t *g, uint8_t x, uint8_t y, const char *s, bool on, uint8_t h );
 uint8_t gfx_seg7_w( const char *s ); // sum of the advances
 
 // Set (on) or clear a box of w x h pixels at (x, y).

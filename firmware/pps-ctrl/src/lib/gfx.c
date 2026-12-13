@@ -199,12 +199,13 @@ static void seg_v( uint32_t col[GFX_SEG7_W], int cx, int ys, int ye )
 	}
 }
 
-// Pixel columns of one 7-seg glyph (bit y = row y). Returns the advance.
-static int seg7_glyph( char c, uint32_t col[GFX_SEG7_W] )
+// Pixel columns of one 7-seg glyph of height h (bit y = row y). Returns
+// the advance.
+static int seg7_glyph( char c, uint32_t col[GFX_SEG7_W], int h )
 {
-	// Geometry for w 11, h 21, t 3: cross offsets -1..1, left centre
-	// column 1, right centre column 9, rows a 1, g 10, d 19.
-	const int xl = 1, xr = 9, ya = 1, yg = 10, yd = 19;
+	// Geometry for w 11, t 3: cross offsets -1..1, left centre column 1,
+	// right centre column 9, rows a 1, g h / 2, d h - 2 (h 21: 10, 19).
+	const int xl = 1, xr = 9, ya = 1, yg = h / 2, yd = h - 2;
 	for ( int i = 0; i < GFX_SEG7_W; i++ )
 		col[i] = 0;
 	uint8_t segs = seg7_segs( c );
@@ -229,16 +230,18 @@ static int seg7_glyph( char c, uint32_t col[GFX_SEG7_W] )
 	if ( c == '.' )
 	{
 		for ( int x = 1; x <= 3; x++ )
-			col[x] = 0x7u << ( GFX_SEG7_H - 3 );
+			col[x] = 0x7u << ( h - 3 );
 		return GFX_SEG7_DOT;
 	}
 	if ( c == 'V' )
 	{
-		// Two 3 px strokes, slope 1/5: centre columns 1 + (y + 2) / 5 and
-		// 9 - (y + 2) / 5 (the rounding of the renderer, no ties).
-		for ( int y = 0; y < GFX_SEG7_H; y++ )
+		// Two 3 px strokes, slope 4 / (h - 1): centre columns 1 + k and
+		// 9 - k with k = rint( 4y / (h - 1) ) = (8y + h - 1) / (2h - 2)
+		// (the rounding of the renderer; 8y + h - 1 is odd, so no ties).
+		for ( int y = 0; y < h; y++ )
 		{
-			int cl = 1 + ( y + 2 ) / 5, cr = 9 - ( y + 2 ) / 5;
+			int k = ( 8 * y + h - 1 ) / ( 2 * h - 2 );
+			int cl = 1 + k, cr = 9 - k;
 			for ( int d = -1; d <= 1; d++ )
 			{
 				col[cl + d] |= 1u << y;
@@ -249,17 +252,32 @@ static int seg7_glyph( char c, uint32_t col[GFX_SEG7_W] )
 	return GFX_SEG7_ADV;
 }
 
-void gfx_seg7( gfx_t *g, uint8_t x, uint8_t y, const char *s, bool on )
+void gfx_seg7_h( gfx_t *g, uint8_t x, uint8_t y, const char *s, bool on, uint8_t h )
 {
 	int cx = x;
 	uint32_t col[GFX_SEG7_W];
 	for ( ; *s && cx < GFX_W; s++ )
 	{
-		int adv = seg7_glyph( *s, col );
+		int adv = seg7_glyph( *s, col, h );
 		for ( int i = 0; i < GFX_SEG7_W; i++ )
-			column( g, cx + i, y, col[i], on ? OP_ON : OP_OFF );
+		{
+			// column() shifts the bits by up to 7 rows in 32 bits: a glyph
+			// taller than 25 rows goes in two halves.
+			if ( h <= 25u )
+				column( g, cx + i, y, col[i], on ? OP_ON : OP_OFF );
+			else
+			{
+				column( g, cx + i, y, col[i] & 0xFFFFu, on ? OP_ON : OP_OFF );
+				column( g, cx + i, y + 16, col[i] >> 16, on ? OP_ON : OP_OFF );
+			}
+		}
 		cx += adv;
 	}
+}
+
+void gfx_seg7( gfx_t *g, uint8_t x, uint8_t y, const char *s, bool on )
+{
+	gfx_seg7_h( g, x, y, s, on, GFX_SEG7_H );
 }
 
 uint8_t gfx_seg7_w( const char *s )

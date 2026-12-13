@@ -254,6 +254,76 @@ static void test_gfx_seg7( void )
 	CHECK( gfx_get( &s_g, 120 + 2, 50 + 1 ) && !gfx_get( &s_g, 0, 0 ) );
 }
 
+// 7-seg pixel by the renderer rules for w 11, t 3 and height h (rows a 1,
+// g h / 2, d h - 2), as a reference.
+static bool seg_px_h( const char *segs, int x, int y, int h )
+{
+	int ya = 1, yg = h / 2, yd = h - 2;
+	for ( ; *segs; segs++ )
+		for ( int d = -1; d <= 1; d++ )
+		{
+			int ad = d < 0 ? -d : d;
+			char s = *segs;
+			if ( s == 'a' || s == 'g' || s == 'd' )
+			{
+				int cy = s == 'a' ? ya : s == 'g' ? yg : yd;
+				if ( y == cy + d && x >= 2 + ad && x < 9 - ad )
+					return true;
+			}
+			else
+			{
+				int cx = ( s == 'f' || s == 'e' ) ? 1 : 9;
+				int ys = ( s == 'f' || s == 'b' ) ? ya : yg, ye = ( s == 'f' || s == 'b' ) ? yg : yd;
+				if ( x == cx + d && y >= ys + 1 + ad && y < ye - ad )
+					return true;
+			}
+		}
+	return false;
+}
+
+// The 11x27 7-seg (control panel D58, render.c seg7_text( ..., 11, 27, 3 )).
+static void test_gfx_seg7_27( void )
+{
+	// '8' at a y where the glyph crosses 4 pages; the 21-row form equals
+	// gfx_seg7().
+	for ( int h = 21; h <= 27; h += 6 )
+	{
+		gfx_init( &s_g );
+		gfx_seg7_h( &s_g, 3, 5, "8", true, (uint8_t)h );
+		int bad = 0, n = 0;
+		for ( int y = 0; y < 32; y++ )
+			for ( int x = 0; x < 13; x++ )
+			{
+				bool want = x < 11 && y < h && seg_px_h( "abcdefg", x, y, h );
+				n += want;
+				bad += gfx_get( &s_g, (uint8_t)( 3 + x ), (uint8_t)( 5 + y ) ) != want;
+			}
+		CHECK( bad == 0 && n > 0 && count_on( &s_g ) == n );
+	}
+	// '.': 3 x 3 at x 1-3, rows 24-26.
+	gfx_init( &s_g );
+	gfx_seg7_h( &s_g, 0, 36, ".", true, 27 );
+	CHECK( count_on( &s_g ) == 9 && gfx_get( &s_g, 1, 36 + 24 ) && gfx_get( &s_g, 3, 36 + 26 ) );
+	// 'V': centre columns rint( 1 + 4y / 26 ) and rint( 9 - 4y / 26 ).
+	gfx_init( &s_g );
+	gfx_seg7_h( &s_g, 0, 1, "V", true, 27 );
+	int bad = 0;
+	for ( int y = 0; y < 27; y++ )
+	{
+		int cl = (int)( 1.0 + 4.0 * y / 26.0 + 0.5 ), cr = (int)( 9.0 - 4.0 * y / 26.0 + 0.5 );
+		for ( int x = 0; x < 11; x++ )
+		{
+			bool want = ( x >= cl - 1 && x <= cl + 1 ) || ( x >= cr - 1 && x <= cr + 1 );
+			bad += gfx_get( &s_g, (uint8_t)x, (uint8_t)( 1 + y ) ) != want;
+		}
+	}
+	CHECK( bad == 0 );
+	// Same advances as the 21-row form; the bottom row 62 of an I line at y 36.
+	gfx_init( &s_g );
+	gfx_seg7_h( &s_g, 2, 36, "8", true, 27 );
+	CHECK( gfx_get( &s_g, 2 + 5, 36 + 26 ) && !gfx_get( &s_g, 2 + 5, 63 ) );
+}
+
 static void test_gfx_fill( void )
 {
 	// A changed byte marks only its chunk.
@@ -374,6 +444,7 @@ int main( void )
 	test_font();
 	test_gfx_text();
 	test_gfx_seg7();
+	test_gfx_seg7_27();
 	test_gfx_fill();
 	test_gfx_sync();
 	test_gfx_text2_pointer();

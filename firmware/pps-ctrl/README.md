@@ -124,6 +124,9 @@ Keys (a long press is 0.7 s):
   (`CL` when the charger is in current limit) if the charger gives both.
   Else home shows the set point. A charger that does not give the values
   is asked only once.
+- Full-screen home: 5 s after the last key on home (or after the entry
+  to home) the menu row hides and home uses the whole screen with taller
+  digits. The first press while the row is hidden only shows it.
 - Dim: after 60 s with no key activity the display dims. The first press
   while dimmed only wakes it. A Hard Reset, a Reject from the charger and
   `REFUSED` on home wake it too.

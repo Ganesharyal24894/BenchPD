@@ -16,8 +16,7 @@
 //   centred status text. While the screen is open it scans again 3 s
 //   after each answer or time-out (owner); a later scan updates the list
 //   in place and a failed later scan keeps the last list.
-// - Presets (canvas version 1797184179-5a20; its new text frames wait for
-//   the owner's final OK; D51-D53): a list of 10
+// - Presets (canvas version 1797184179-5a20, D51-D53): a list of 10
 //   slots (the focused row 18 px with a 2x V, 5 rows, a scroll bar), then
 //   an action list (Use, Save) with the slot text and the value that Save
 //   stores, or a refusal text.
@@ -26,6 +25,9 @@
 //   the measured V and I with an M (or CL) tag when the charger gives them.
 // - Dim (D57): panel_dim() after 60 s with no key activity; the first
 //   press while dimmed only wakes.
+// - Full-screen home (D58, canvas home-full-*): 5 s after the last key
+//   activity on home the menu row hides; home then uses all 64 rows with
+//   11x27 digits. The first press while it is hidden only shows the row.
 // Keys (D49 for the lists, owner for the home menu): home: short fwd/back
 // = next/previous item (wrap), long fwd = open. Lists: short fwd/back = previous/next row (up/down, wrap). Edit
 // mode: short fwd/back = one step up/down. KEY_BOTH does nothing.
@@ -136,6 +138,7 @@ typedef struct
 	uint8_t edit;   // Set V/I, Limits: edit mode
 	uint8_t tag;    // home: L tag
 	uint8_t mtag;   // home: 0, 1 = M (measured), 2 = CL (D56)
+	uint8_t full;   // home: the menu row is hidden: full layout (D58)
 	uint8_t slot;   // Presets action list: slot
 	uint8_t show;   // Readback: "Show on home" on
 	uint8_t nres;   // Readback: result lines
@@ -207,6 +210,8 @@ static int s_rbPrev;         // ctl_readback_result() in the last pass
 static uint32_t s_rbEndMs;   // end of the last check
 static uint32_t s_rbCaps;    // capsRx: new capabilities restart the poll
 
+static uint32_t s_rowMs;     // home: last key activity or entry (D58)
+static bool s_rowHidden;     // home: the menu row is hidden (full layout)
 static uint32_t s_actMs;     // last key activity or wake event (D57)
 static bool s_dim;
 static uint32_t s_hrSeen;    // hardResetRx + hardResetTx seen
@@ -801,11 +806,15 @@ static void key_scan( const key_ev_t *ev )
 
 void panel_key( const key_ev_t *ev, uint32_t now )
 {
-	s_actMs = now; // key activity (D57)
-	if ( s_dim )
+	s_actMs = now; // key activity (D57, D58)
+	s_rowMs = now;
+	bool wake = s_dim || s_rowHidden;
+	s_dim = false;
+	s_rowHidden = false;
+	if ( wake )
 	{
-		// The first press while dimmed only wakes (D57).
-		s_dim = false;
+		// The first press while dimmed or with the home row hidden only
+		// wakes and shows the row (D57, D58).
 		s_drop = true;
 		return;
 	}
@@ -872,11 +881,38 @@ static void tag( gfx_t *g, uint8_t x, uint8_t y, uint8_t w, const char *t )
 	gfx_text( g, (uint8_t)( x + ( w - ink_w( t ) ) / 2u ), (uint8_t)( y + 1u ), t, false );
 }
 
+// Full-screen home (D58, render.c home_full() with 11x27 digits): V at
+// y 1, I at y 36; the state block at y 2, 11, 20 and the range at y 41,
+// 50 in the right column, the rule at y 31; tags beside I: M or CL at
+// y 39, L at y 51.
+static void draw_home_full( gfx_t *g, const model_t *m, const char *v, const char *i )
+{
+	gfx_seg7_h( g, DX, 1, v, true, GFX_SEG7_H27 );
+	gfx_seg7_h( g, DX, 36, i, true, GFX_SEG7_H27 );
+	gfx_text( g, RX, 2, m->st, true );
+	gfx_text( g, RX, 11, m->cv, true );
+	gfx_text( g, RX, 20, m->ci, true );
+	gfx_fill( g, RX, 31, GFX_W - RX, 1, true );
+	gfx_text( g, RX, 41, m->r1, true );
+	gfx_text( g, RX, 50, m->r2, true );
+	if ( m->mtag == 2u )
+		tag( g, 58, 39, 15, "CL" );
+	else if ( m->mtag )
+		tag( g, 61, 39, 9, "M" );
+	if ( m->tag )
+		tag( g, 61, 51, 9, "L" );
+}
+
 static void draw_home( gfx_t *g, const model_t *m )
 {
 	char v[VIEW_MAX + 1], i[VIEW_MAX + 1];
 	view_volts( m->mv, v );
 	view_amps( m->ma, i );
+	if ( m->full )
+	{
+		draw_home_full( g, m, v, i );
+		return;
+	}
 	gfx_seg7( g, DX, H_YV, v, true );
 	gfx_seg7( g, DX, H_YI, i, true );
 	gfx_text( g, RX, H_YST, m->st, true );
@@ -1208,6 +1244,7 @@ static void build( model_t *m, uint32_t now )
 		return;
 	}
 	m->cursor = s_cursor;
+	m->full = s_rowHidden;
 	m->tag = limit_tag();
 	// Measured digits (D56): "Show on home" on and fresh V and I data.
 	uint16_t mmv, mma;
@@ -1249,10 +1286,34 @@ void panel_init( uint32_t now )
 	s_rbCaps = ctl_pe()->c.capsRx;
 	s_actMs = now;
 	s_dim = false;
+	s_rowMs = now; // at boot the row shows, then hides after 5 s
+	s_rowHidden = false;
 	s_hrSeen = ctl_pe()->c.hardResetRx + ctl_pe()->c.hardResetTx;
 	s_rejSeen = ctl_pe()->c.reject;
 	s_resSeen = PE_REQ_OK;
 	follow_target();
+}
+
+// Home menu row (D58): it hides PANEL_ROW_MS after the last key activity
+// on home or the entry to home. The first press while it is hidden only
+// shows it (the rest of that press is dropped, as the dim wake).
+static void row_step( uint32_t now, bool down )
+{
+	if ( s_screen != SCR_HOME )
+	{
+		s_rowMs = now; // the 5 s start at the entry to home
+		s_rowHidden = false;
+		return;
+	}
+	if ( down )
+	{
+		if ( s_rowHidden && !s_wasDown )
+			s_drop = true;
+		s_rowHidden = false;
+		s_rowMs = now;
+	}
+	if ( (uint32_t)( now - s_rowMs ) >= PANEL_ROW_MS )
+		s_rowHidden = true;
 }
 
 // Dim (D57): key activity and the wake events restart the 60 s.
@@ -1283,6 +1344,7 @@ void panel_step( uint32_t now )
 	// while a key is down.
 	bool down = keys_any_down();
 	dim_step( now, down );
+	row_step( now, down );
 	if ( s_drop && !down )
 		s_drop = false;
 	if ( s_edit )
