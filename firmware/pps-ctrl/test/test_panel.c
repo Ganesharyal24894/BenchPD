@@ -2567,6 +2567,74 @@ static void test_row_hide( void )
 	(void)take_text();
 }
 
+// Review fixes of step 4d (panel).
+static void test_review_4d_panel( void )
+{
+	// 1. A refusal text stays while the key that gave it is still held
+	// (the repeat ticks after the long press are not new key events).
+	g_own_9v();
+	keys_init( 0, stub_now );
+	open_item( "Presets" );
+	keys( KEY_BACK, KEV_SHORT, 3 ); // slot 4 (12.00 V)
+	key( KEY_FWD, KEV_LONG );       // its action list
+	drive( KEYS_RAW_FWD, 2000 );    // hold on Use: refused at 700 ms
+	CHECK( bottom_is( "charger cannot do it" ) );
+	drive( 0, 100 );
+	CHECK( bottom_is( "charger cannot do it" ) );
+	drive( 0, 1500 );               // 2900 ms after the refusal
+	CHECK( bottom_is( "charger cannot do it" ) );
+	drive( 0, 200 );
+	CHECK( bottom_is( "now 9.00V 1.50A" ) );
+	// The next new key event ends it and does nothing else.
+	drive( KEYS_RAW_FWD, 1000 );
+	drive( 0, 100 );
+	CHECK( bottom_is( "charger cannot do it" ) );
+	drive( KEYS_RAW_BACK, 100 );
+	drive( 0, 100 );
+	CHECK( bottom_is( "now 9.00V 1.50A" ) && on_heading( "Preset 4" ) );
+	drive( KEYS_RAW_FWD, 1000 ); // Use again: the pointer stayed on Use
+	drive( 0, 100 );
+	CHECK( bottom_is( "charger cannot do it" ) );
+	(void)take_text();
+
+	// 2. A shell "readback check" or "readback on" starts a stopped home
+	// poll again, as the panel Check does (D56, D59).
+	g_own_9v();
+	keys_init( 0, stub_now );
+	s_stMode = STM_NOTSUP;
+	console_exec( "readback on" );
+	s_nChk = 0;
+	drive( 0, 5000 );
+	CHECK( s_nChk == 1 ); // not supported: the poll stops
+	s_stMode = STM_DATA;
+	console_exec( "readback check" );
+	drive( 0, 3500 );
+	CHECK( s_nChk >= 4 );
+	s_stMode = STM_NOTSUP;
+	drive( 0, 3000 );
+	int n = s_nChk;
+	drive( 0, 3000 );
+	CHECK( s_nChk == n ); // stopped again
+	s_stMode = STM_DATA;
+	console_exec( "readback off" );
+	console_exec( "readback on" );
+	drive( 0, 3500 );
+	CHECK( s_nChk >= n + 3 );
+	ctl_set_readback_show( false );
+	(void)take_text();
+
+	// 3. A measured voltage above 65.5 V (0xFFFE x 20 mV) does not wrap.
+	g_own_9v();
+	console_exec( "readback on" );
+	pass();
+	stub_now += 14;
+	give_pps_status( 0xfffe8004u, 0x0000001au );
+	pass();
+	CHECK( home_v( "65.53V" ) );
+	ctl_set_readback_show( false );
+	(void)take_text();
+}
+
 int main( void )
 {
 	test_view();
@@ -2588,5 +2656,6 @@ int main( void )
 	test_readback_panel();
 	test_dim();
 	test_row_hide();
+	test_review_4d_panel();
 	return test_summary();
 }

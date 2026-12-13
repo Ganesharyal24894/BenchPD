@@ -97,7 +97,13 @@ void ctl_set_readback_show( bool on );
 // at most CTL_RB_FRESH_MS old; an open check does not end them. Return
 // false else.
 #define CTL_RB_FRESH_MS 3000u
-bool ctl_readback_fresh( uint32_t now, uint16_t *mv, uint16_t *ma, bool *cl );
+bool ctl_readback_fresh( uint32_t now, uint32_t *mv, uint16_t *ma, bool *cl );
+
+// A user check (panel Check, the switch turned on, shell "readback on" or
+// "readback check"): the count goes up; the panel starts a stopped home
+// poll again on a change (D56).
+void ctl_readback_user( void );
+uint8_t ctl_readback_user_count( void );
 
 // Read-only state for the report text and a later display.
 const pe_t *ctl_pe( void );

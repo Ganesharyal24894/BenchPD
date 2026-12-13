@@ -6,6 +6,7 @@
 static pe_t *s_pe;
 static uint32_t s_resetFlags;
 static bool s_rbNoPps; // the last check was refused: no PPS contract
+static uint8_t s_rbUser; // user checks (ctl_readback_user())
 
 void ctl_init( pe_t *pe, uint32_t resetFlags )
 {
@@ -131,7 +132,17 @@ void ctl_set_readback_show( bool on )
 	settings_save( &st );
 }
 
-bool ctl_readback_fresh( uint32_t now, uint16_t *mv, uint16_t *ma, bool *cl )
+void ctl_readback_user( void )
+{
+	s_rbUser++;
+}
+
+uint8_t ctl_readback_user_count( void )
+{
+	return s_rbUser;
+}
+
+bool ctl_readback_fresh( uint32_t now, uint32_t *mv, uint16_t *ma, bool *cl )
 {
 	const pe_t *pe = s_pe;
 	// The last data of this boot (ppsStHave), not the last result: the
@@ -140,7 +151,7 @@ bool ctl_readback_fresh( uint32_t now, uint16_t *mv, uint16_t *ma, bool *cl )
 		(uint32_t)( now - pe->ppsStMs ) > CTL_RB_FRESH_MS || pe->ppsSt.vRaw == PPS_ST_V_NONE ||
 		pe->ppsSt.iRaw == PPS_ST_I_NONE )
 		return false;
-	*mv = (uint16_t)( pe->ppsSt.vRaw * 20u );
+	*mv = (uint32_t)pe->ppsSt.vRaw * 20u; // up to 1310.68 V: no uint16_t
 	*ma = (uint16_t)( pe->ppsSt.iRaw * 50u );
 	*cl = PPS_ST_OMF( pe->ppsSt.flags ) != 0;
 	return true;

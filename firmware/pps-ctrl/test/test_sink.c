@@ -1908,6 +1908,84 @@ static void test_shell_readback( void )
 	CHECK( strstr( take_text(), "ERROR use: readback, readback on, readback off or readback check" ) != 0 );
 }
 
+// Review fixes of step 4d (policy, shell).
+static void test_review_4d_sink( void )
+{
+	// 3. MEASURED above 65.5 V: the full value, no wrap.
+	ready_pps();
+	console_exec( "readback check" );
+	step();
+	stub_now += 14;
+	give_pps_status( 0xfffe8004u, 0x0000001au );
+	step();
+	console_poll();
+	(void)take_text();
+	console_exec( "readback" );
+	CHECK( strstr( take_text(), "MEASURED 1310.68V 1.30A CV\r\n" ) != 0 );
+
+	// 4. No flash step just after a PPS_Status timeout: a late reply must
+	// not meet the erase stall.
+	ready_pps();
+	stub_now = s_pe.readyMs + 1000;
+	CHECK( pe_request_pps_status( &s_pe ) == PE_REQ_OK );
+	step();
+	stub_now += T_SENDER_RESPONSE_MS + 1;
+	step();
+	CHECK( s_pe.ppsStResult == PST_TIMEOUT && s_pe.state == PE_READY );
+	CHECK( !pe_flash_ok( &s_pe, stub_now ) );
+	CHECK( !pe_flash_ok( &s_pe, stub_now + 99 ) );
+	CHECK( pe_flash_ok( &s_pe, stub_now + 100 ) );
+
+	// 5a. Source Soft_Reset in PE_WAIT_PPS_ST: Accept, WAIT_CAPS, no result.
+	ready_pps();
+	CHECK( pe_request_pps_status( &s_pe ) == PE_REQ_OK );
+	step();
+	stub_rx_ctrl( PD_CTRL_SOFT_RESET );
+	step();
+	CHECK( pd_is_ctrl( last_tx()->header, PD_CTRL_ACCEPT ) && s_pe.state == PE_WAIT_CAPS );
+	CHECK( s_pe.ppsStResult == PST_NONE && !s_pe.ppsStDue );
+	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
+	step();
+	CHECK( s_pe.state == PE_WAIT_ACCEPT && last_tx()->obj[0] == 0x5103841Eu ); // the set point again
+	// 5b. Hard Reset in the wait: to the start, no result.
+	ready_pps();
+	CHECK( pe_request_pps_status( &s_pe ) == PE_REQ_OK );
+	step();
+	stub_hardResets = 1;
+	step();
+	CHECK( s_pe.state == PE_WAIT_CAPS && s_pe.ppsStResult == PST_NONE && !s_pe.ppsStDue );
+	// 5c. Source_Capabilities in the wait: a protocol error (Soft_Reset),
+	// no result; the caps after the reset give the set point again.
+	ready_pps();
+	CHECK( pe_request_pps_status( &s_pe ) == PE_REQ_OK );
+	step();
+	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
+	step();
+	CHECK( pd_is_ctrl( last_tx()->header, PD_CTRL_SOFT_RESET ) && s_pe.c.protocolErr == 1 );
+	CHECK( s_pe.ppsStResult == PST_NONE );
+	stub_rx_ctrl( PD_CTRL_ACCEPT );
+	step();
+	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
+	step();
+	CHECK( s_pe.state == PE_WAIT_ACCEPT && last_tx()->obj[0] == 0x5103841Eu );
+	// 5d. A reply at the 40 ms limit when the keep-alive is due: the
+	// reply counts, the keep-alive goes out in the same step.
+	ready_pps();
+	uint32_t t0 = s_pe.readyMs;
+	stub_now = t0 + 4970;
+	CHECK( pe_request_pps_status( &s_pe ) == PE_REQ_OK );
+	step();
+	CHECK( s_pe.state == PE_WAIT_PPS_ST );
+	stub_now = t0 + 4970 + T_SENDER_RESPONSE_MS;
+	give_bench_status();
+	int n = stub_ntx;
+	step();
+	CHECK( s_pe.ppsStResult == PST_DATA && s_pe.c.ppsStTimeout == 0 );
+	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == 0x5103841Eu && s_pe.c.keepAlive == 1 );
+	CHECK( s_pe.c.softResetTx == 0 && s_pe.c.hardResetTx == 0 );
+	(void)take_text();
+}
+
 int main( void )
 {
 	test_policy_attach();
@@ -1936,5 +2014,6 @@ int main( void )
 	test_preset_grid();
 	test_shell_preset();
 	test_shell_readback();
+	test_review_4d_sink();
 	return test_summary();
 }

@@ -209,6 +209,7 @@ static uint8_t s_rbTimeouts; // timeouts in a row
 static int s_rbPrev;         // ctl_readback_result() in the last pass
 static uint32_t s_rbEndMs;   // end of the last check
 static uint32_t s_rbCaps;    // capsRx: new capabilities restart the poll
+static uint8_t s_rbUser;     // ctl_readback_user_count(): a user check restarts it
 
 static uint32_t s_rowMs;     // home: last key activity or entry (D58)
 static bool s_rowHidden;     // home: the menu row is hidden (full layout)
@@ -527,9 +528,11 @@ static void rb_step( uint32_t now )
 {
 	const pe_t *pe = ctl_pe();
 	int res = ctl_readback_result();
-	if ( pe->c.capsRx != s_rbCaps )
+	if ( pe->c.capsRx != s_rbCaps || ctl_readback_user_count() != s_rbUser )
 	{
-		s_rbCaps = pe->c.capsRx; // new capabilities: poll again
+		// New capabilities or a user check (panel or shell): poll again.
+		s_rbCaps = pe->c.capsRx;
+		s_rbUser = ctl_readback_user_count();
 		s_rbAbsent = false;
 		s_rbTimeouts = 0;
 	}
@@ -560,8 +563,7 @@ static void rb_step( uint32_t now )
 static void rb_ask( void )
 {
 	s_rbAsk = true;
-	s_rbAbsent = false;
-	s_rbTimeouts = 0;
+	ctl_readback_user(); // rb_step() starts the home poll again
 }
 
 // Scan status: 0 when the list shows, else MSG_*. After the first list
@@ -738,6 +740,10 @@ static void key_presets( const key_ev_t *ev )
 // back = the list on the same slot.
 static void key_pre_act( const key_ev_t *ev, uint32_t now )
 {
+	// Repeat ticks do nothing here; they are not a new key event (a held
+	// Use keeps its refusal text).
+	if ( ev->kind == KEV_REPEAT )
+		return;
 	if ( s_preMsg )
 	{
 		// A key event only ends a refusal text; the rest of that press
@@ -1247,11 +1253,12 @@ static void build( model_t *m, uint32_t now )
 	m->full = s_rowHidden;
 	m->tag = limit_tag();
 	// Measured digits (D56): "Show on home" on and fresh V and I data.
-	uint16_t mmv, mma;
+	uint32_t mmv;
+	uint16_t mma;
 	bool cl;
 	if ( ctl_readback_show() && ctl_readback_fresh( now, &mmv, &mma, &cl ) )
 	{
-		m->mv = mmv;
+		m->mv = mmv > 65535u ? 65535u : (uint16_t)mmv; // the display text stops at 65.53 V
 		m->ma = mma;
 		m->mtag = cl ? 2u : 1u;
 	}
@@ -1284,6 +1291,7 @@ void panel_init( uint32_t now )
 	s_rbPrev = ctl_readback_result();
 	s_rbEndMs = now - RB_POLL_MS;
 	s_rbCaps = ctl_pe()->c.capsRx;
+	s_rbUser = ctl_readback_user_count();
 	s_actMs = now;
 	s_dim = false;
 	s_rowMs = now; // at boot the row shows, then hides after 5 s

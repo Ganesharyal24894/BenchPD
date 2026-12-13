@@ -255,7 +255,8 @@ static void exec_readback( const cmd_t *c )
 	{
 		out_printf( "READBACK show=%s\r\n", ctl_readback_show() ? "on" : "off" );
 		print_check();
-		uint16_t mv, ma;
+		uint32_t mv;
+		uint16_t ma;
 		bool cl;
 		if ( ctl_readback_fresh( phy_now_ms(), &mv, &ma, &cl ) )
 		{
@@ -273,6 +274,7 @@ static void exec_readback( const cmd_t *c )
 	}
 	if ( c->form == RBF_ON )
 		ctl_set_readback_show( true );
+	ctl_readback_user(); // a user check: the home poll may start again (D56)
 	int r = ctl_readback_check();
 	if ( c->form == RBF_ON )
 		out_puts( r != PE_REQ_OK ? "OK readback on\r\n" : "OK readback on. Check started.\r\n" );

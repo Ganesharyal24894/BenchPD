@@ -125,6 +125,7 @@ typedef struct
 	pd_pps_status_t ppsSt; // data of the last PST_DATA
 	uint32_t ppsStMs;      // time of that data
 	uint32_t ppsStRdo;     // active.rdo at that time
+	uint32_t ppsStToMs;    // time of the last PPS_Status timeout
 	bool ppsStHave;        // a PST_DATA in this boot (ppsSt holds it)
 	bool ppsStClSeen;      // a PPS_Status of this boot had OMF = 1 (D55)
 

@@ -874,6 +874,7 @@ void pe_step( pe_t *pe, uint32_t now )
 		{
 			pe->c.ppsStTimeout++;
 			pe->ppsStResult = PST_TIMEOUT;
+			pe->ppsStToMs = now;
 			ready_again( pe, now );
 		}
 		break;
@@ -964,6 +965,10 @@ bool pe_flash_ok( const pe_t *pe, uint32_t now )
 		return ( pe->state == PE_WAIT_CAPS || pe->state == PE_DISCONNECTED ) &&
 			(uint32_t)( now - pe->stateMs ) >= 2000u;
 	if ( pe->state != PE_READY || pe->targetPending || pe->srcCapDue || pe->capsReqDue || pe->ppsStDue )
+		return false;
+	// A late PPS_Status can still come after a timeout: no erase stall
+	// for 100 ms, so its GoodCRC goes out (review of step 4d).
+	if ( pe->ppsStResult == PST_TIMEOUT && (uint32_t)( now - pe->ppsStToMs ) < 100u )
 		return false;
 	if ( (int32_t)( now - pe->notBeforeMs ) < 0 )
 		return false;
