@@ -16,6 +16,15 @@ static void enter( pe_t *pe, uint8_t state, uint32_t now )
 		pe->readyMs = now; // SinkPPSPeriodicTimer restarts (PD32 7.31.16.1)
 }
 
+// Back to PE_READY after a Get_Source_Cap with no new capabilities. readyMs
+// does not restart: the keep-alive time counts from the last PS_RDY, so it
+// stays inside tPPSRequest.
+static void ready_again( pe_t *pe, uint32_t now )
+{
+	pe->state = PE_READY;
+	pe->stateMs = now;
+}
+
 static void print_contract( const pd_contract_t *c )
 {
 	if ( c->kind == CT_NONE )
@@ -69,6 +78,7 @@ static void to_default( pe_t *pe, uint32_t now )
 	pe->targetPending = false;
 	pe->ngActive = false;
 	pe->capsReqDue = false;
+	pe->srcCapDue = false; // the capabilities come again after the reset
 	// softResetTried stays: after a Hard Reset with no VBUS cycle (no PD
 	// source), the next SinkWaitCap timeout goes to the Hard Reset count.
 	pe->notBeforeMs = now;
@@ -188,6 +198,10 @@ static void on_caps( pe_t *pe, const pd_msg_t *m, uint32_t now )
 	pe->softResetTried = false;
 	pe->gaveUp = false;
 	pe->capsReqDue = false;
+	// New capabilities answer an open scan, also after a reset on the way.
+	pe->srcCapDue = false;
+	if ( pe->srcCapResult == SCR_WAIT )
+		pe->srcCapResult = SCR_CAPS;
 
 	// Keep a PPS target only if it still fits the new capabilities.
 	pd_contract_t want;
@@ -348,6 +362,24 @@ static void handle_msg( pe_t *pe, const pd_msg_t *m, uint32_t now )
 		}
 		return;
 
+	case PE_WAIT_SRC_CAP:
+		// PE_SNK_Get_Source_Cap (PD32 9.2.4.12).
+		if ( !ctrl && !ext && type == PD_DATA_SOURCE_CAP )
+		{
+			// PE_SNK_Evaluate_Capability. In PE_WAIT_CAPS, a discarded
+			// Request goes again in the next step.
+			enter( pe, PE_WAIT_CAPS, now );
+			on_caps( pe, m, now );
+		}
+		else if ( ctrl && ( type == PD_CTRL_NOT_SUPPORTED || type == PD_CTRL_REJECT ) )
+		{
+			pe->srcCapResult = SCR_NOT_SUP;
+			ready_again( pe, now );
+		}
+		else
+			protocol_error( pe, h ); // as in PE_WAIT_ACCEPT
+		return;
+
 	default: // PE_WAIT_CAPS, PE_READY, PE_DISCONNECTED
 		break;
 	}
@@ -415,7 +447,26 @@ static void handle_msg( pe_t *pe, const pd_msg_t *m, uint32_t now )
 	}
 }
 
-// DPM actions in PE_SNK_Ready: user request, retry after Wait, keep-alive.
+// Get_Source_Cap (PD32 9.2.4.12). A discarded send stays due.
+static void send_get_src_cap( pe_t *pe )
+{
+	int r = phy_tx( PD_CTRL_GET_SOURCE_CAP, 0, 0, pe->rev );
+	if ( r == PHY_TX_DISCARDED )
+		return; // the incoming message goes first
+	pe->srcCapDue = false;
+	if ( r == PHY_TX_FAIL )
+	{
+		// PD32 9.2.5.2: a transmit error gives a Soft Reset. The scan ends
+		// with the capabilities that come after it.
+		pe->c.txFail++;
+		soft_reset_tx( pe, "no GoodCRC for Get_Source_Cap" );
+		return;
+	}
+	enter( pe, PE_WAIT_SRC_CAP, phy_now_ms() );
+}
+
+// DPM actions in PE_SNK_Ready: user request, retry after Wait, keep-alive,
+// then Get_Source_Cap (scan), in this order.
 static void ready_actions( pe_t *pe, uint32_t now )
 {
 	if ( (int32_t)( now - pe->notBeforeMs ) < 0 )
@@ -432,7 +483,7 @@ static void ready_actions( pe_t *pe, uint32_t now )
 		c = &pe->active;
 		reason = REQ_KEEPALIVE;
 	}
-	if ( !c )
+	if ( !c && !pe->srcCapDue )
 		return;
 
 	// Collision avoidance (PD32 7.2): start a sink AMS only at SinkTxOK.
@@ -449,13 +500,16 @@ static void ready_actions( pe_t *pe, uint32_t now )
 			pe->ngActive = true;
 			pe->c.sinkTxNg++;
 		}
-		bool force = reason == REQ_KEEPALIVE && (uint32_t)( now - pe->readyMs ) >= T_PPS_FORCE_MS;
+		bool force = c && reason == REQ_KEEPALIVE && (uint32_t)( now - pe->readyMs ) >= T_PPS_FORCE_MS;
 		if ( !force )
 			return;
 		pe->c.sinkTxForced++;
 	}
 	pe->ngActive = false;
-	send_request( pe, c, reason );
+	if ( c )
+		send_request( pe, c, reason );
+	else
+		send_get_src_cap( pe );
 }
 
 void pe_init( pe_t *pe )
@@ -531,6 +585,14 @@ void pe_step( pe_t *pe, uint32_t now )
 		if ( (uint32_t)( now - pe->stateMs ) > T_SENDER_RESPONSE_MS )
 			hard_reset_tx( pe, "no response in tSenderResponse" ); // PD32 9.2.4.5, 9.2.5.2
 		break;
+	case PE_WAIT_SRC_CAP:
+		// PD32 9.2.4.12: SenderResponseTimer timeout -> PE_SNK_Ready.
+		if ( (uint32_t)( now - pe->stateMs ) > T_SENDER_RESPONSE_MS )
+		{
+			pe->srcCapResult = SCR_TIMEOUT;
+			ready_again( pe, now );
+		}
+		break;
 	case PE_WAIT_PS_RDY:
 		if ( (uint32_t)( now - pe->stateMs ) > T_PS_TRANSITION_MS )
 			hard_reset_tx( pe, "no PS_RDY in tPSTransition" ); // PD32 9.2.4.6
@@ -589,6 +651,16 @@ int pe_request_5v( pe_t *pe )
 	return PE_REQ_OK;
 }
 
+int pe_request_src_caps( pe_t *pe )
+{
+	int r = can_request( pe );
+	if ( r != PE_REQ_OK )
+		return r;
+	pe->srcCapDue = true;
+	pe->srcCapResult = SCR_WAIT;
+	return PE_REQ_OK;
+}
+
 const char *pe_state_name( uint8_t state )
 {
 	switch ( state )
@@ -599,6 +671,7 @@ const char *pe_state_name( uint8_t state )
 	case PE_WAIT_PS_RDY: return "WAIT_PS_RDY";
 	case PE_READY: return "READY";
 	case PE_WAIT_SR_ACCEPT: return "WAIT_SOFT_RESET_ACCEPT";
+	case PE_WAIT_SRC_CAP: return "WAIT_SOURCE_CAP";
 	default: return "UNKNOWN";
 	}
 }

@@ -31,6 +31,14 @@
 #define PE_WAIT_PS_RDY      3 // PE_SNK_Transition_Sink
 #define PE_READY            4 // PE_SNK_Ready
 #define PE_WAIT_SR_ACCEPT   5 // PE_SNK_Send_Soft_Reset (PD32 9.2.5.2)
+#define PE_WAIT_SRC_CAP     6 // PE_SNK_Get_Source_Cap (PD32 9.2.4.12)
+
+// Result of the last Get_Source_Cap (scan).
+#define SCR_NONE    0 // no scan yet
+#define SCR_WAIT    1 // Get_Source_Cap due or sent
+#define SCR_CAPS    2 // Source_Capabilities received
+#define SCR_TIMEOUT 3 // no answer in tSenderResponse
+#define SCR_NOT_SUP 4 // Not_Supported or Reject received
 
 #define CT_NONE  0
 #define CT_FIXED 1
@@ -95,6 +103,8 @@ typedef struct
 	bool softResetTried;   // SinkWaitCap path: Soft_Reset already sent
 	uint8_t hardResetCount; // HardResetCounter (PD32 9.2.4.8)
 	bool gaveUp;           // SinkWaitCap path ended (source not responsive)
+	bool srcCapDue;        // Get_Source_Cap not sent yet
+	uint8_t srcCapResult;  // SCR_* of the last scan
 
 	pe_counts_t c;
 } pe_t;
@@ -119,6 +129,12 @@ int pe_request_pps( pe_t *pe, uint16_t mv, uint16_t ma, pd_sel_t *sel );
 
 // Ask for the fixed 5 V PDO 1.
 int pe_request_5v( pe_t *pe );
+
+// Ask for Source_Capabilities (Get_Source_Cap). The answer goes through the
+// same path as new capabilities: the present target is requested again.
+// Sets srcCapResult to SCR_WAIT. Return PE_REQ_OK, PE_REQ_BUSY or
+// PE_REQ_NO_CAPS.
+int pe_request_src_caps( pe_t *pe );
 
 const char *pe_state_name( uint8_t state );
 

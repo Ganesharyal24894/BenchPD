@@ -1,7 +1,7 @@
 // Host tests for the sink policy engine with a PHY stub (attach, 5 V
 // request, PPS set point, keep-alive, Accept, Reject, Wait, PS_RDY,
 // Soft_Reset, Hard Reset, timeouts, Get_Sink_Cap, Not_Supported, collision
-// avoidance), the status text and the console line input. The tests drive
+// avoidance, scan with Get_Source_Cap), the status text and the console line input. The tests drive
 // the engine through console_exec() and check the reply text.
 // Build and run: "make test" in firmware/pps-ctrl/.
 
@@ -447,6 +447,267 @@ static void test_status_text( void )
 	CHECK( strstr( take_text(), "line too long" ) != 0 );
 }
 
+// Ready at PPS 9.00 V 1.50 A (APDO 5).
+static void ready_pps( void )
+{
+	bring_up();
+	console_exec( "set 9 1.5" );
+	step();
+	accept_and_ready();
+	CHECK( s_pe.active.kind == CT_PPS && s_pe.state == PE_READY );
+	(void)take_text();
+}
+
+// Scan (Get_Source_Cap, PD32 9.2.4.12): request, answer, the set point
+// goes out again.
+static void test_scan_caps( void )
+{
+	// Ready at 5 V: caps, the same 5 V Request, PS_RDY.
+	bring_up();
+	CHECK( s_pe.srcCapResult == SCR_NONE );
+	CHECK( ctl_scan() == PE_REQ_OK );
+	CHECK( s_pe.srcCapResult == SCR_WAIT && s_pe.srcCapDue );
+	int n = stub_ntx;
+	step();
+	CHECK( stub_ntx == n + 1 && pd_is_ctrl( last_tx()->header, PD_CTRL_GET_SOURCE_CAP ) );
+	CHECK( s_pe.state == PE_WAIT_SRC_CAP && !s_pe.srcCapDue );
+	CHECK( strcmp( pe_state_name( s_pe.state ), "WAIT_SOURCE_CAP" ) == 0 );
+	stub_now += 10;
+	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
+	step();
+	CHECK( s_pe.state == PE_WAIT_ACCEPT && last_tx()->obj[0] == 0x1104B12Cu );
+	CHECK( s_pe.srcCapResult == SCR_CAPS && s_pe.c.capsRx == 2 );
+	accept_and_ready();
+	CHECK( s_pe.state == PE_READY && s_pe.active.kind == CT_FIXED && s_pe.c.psRdy == 2 );
+	CHECK( s_pe.srcCapResult == SCR_CAPS );
+
+	// Ready at PPS 9 V: caps, the PPS Request again.
+	ready_pps();
+	CHECK( ctl_scan() == PE_REQ_OK );
+	step();
+	CHECK( pd_is_ctrl( last_tx()->header, PD_CTRL_GET_SOURCE_CAP ) );
+	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
+	step();
+	CHECK( s_pe.state == PE_WAIT_ACCEPT && last_tx()->obj[0] == 0x5103841Eu );
+	accept_and_ready();
+	CHECK( s_pe.active.kind == CT_PPS && s_pe.active.mv == 9000 && s_pe.active.ma == 1500 );
+	CHECK( s_pe.srcCapResult == SCR_CAPS && s_pe.c.hardResetTx == 0 && s_pe.c.softResetTx == 0 );
+
+	// Caps without the APDO: back to 5 V with the present fallback text.
+	ready_pps();
+	CHECK( ctl_scan() == PE_REQ_OK );
+	step();
+	give_caps( BENCH_PDO, 3, BENCH_CAPS_HDR );
+	step();
+	CHECK( last_tx()->obj[0] == 0x1104B12Cu && s_pe.srcCapResult == SCR_CAPS );
+	CHECK( strstr( take_text(), "Back to 5 V" ) != 0 );
+	accept_and_ready();
+	CHECK( s_pe.active.kind == CT_FIXED );
+
+	// The Request after the scan caps is discarded: it goes again later.
+	ready_pps();
+	CHECK( ctl_scan() == PE_REQ_OK );
+	step();
+	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
+	stub_txResult = PHY_TX_DISCARDED;
+	n = stub_ntx;
+	step();
+	CHECK( stub_ntx == n + 1 && s_pe.state == PE_WAIT_CAPS && s_pe.capsReqDue );
+	stub_txResult = PHY_TX_OK;
+	step();
+	CHECK( stub_ntx == n + 2 && last_tx()->obj[0] == 0x5103841Eu && s_pe.state == PE_WAIT_ACCEPT );
+}
+
+// Scan with no capabilities in the answer: timeout, Not_Supported, Reject.
+static void test_scan_no_caps( void )
+{
+	// Timeout: back to Ready, no reset, keep-alive 5 s after the PS_RDY.
+	ready_pps();
+	uint32_t t0 = s_pe.readyMs;
+	stub_now = t0 + 1000;
+	CHECK( ctl_scan() == PE_REQ_OK );
+	step();
+	CHECK( s_pe.state == PE_WAIT_SRC_CAP );
+	int n = stub_ntx;
+	stub_now += T_SENDER_RESPONSE_MS;
+	step();
+	CHECK( s_pe.state == PE_WAIT_SRC_CAP && s_pe.srcCapResult == SCR_WAIT );
+	stub_now += 1;
+	step();
+	CHECK( s_pe.state == PE_READY && s_pe.srcCapResult == SCR_TIMEOUT );
+	CHECK( stub_ntx == n && s_pe.c.hardResetTx == 0 && s_pe.c.softResetTx == 0 );
+	CHECK( s_pe.readyMs == t0 );
+	stub_now = t0 + 4999;
+	step();
+	CHECK( stub_ntx == n );
+	stub_now = t0 + 5000;
+	step();
+	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == 0x5103841Eu && s_pe.c.keepAlive == 1 );
+	accept_and_ready();
+
+	// Not_Supported and Reject: back to Ready, keep-alive time not restarted.
+	uint8_t ans[] = { PD_CTRL_NOT_SUPPORTED, PD_CTRL_REJECT };
+	for ( unsigned i = 0; i < sizeof( ans ); i++ )
+	{
+		ready_pps();
+		t0 = s_pe.readyMs;
+		stub_now = t0 + 2000;
+		CHECK( ctl_scan() == PE_REQ_OK );
+		step();
+		stub_rx_ctrl( ans[i] );
+		stub_now += 5;
+		step();
+		CHECK( s_pe.state == PE_READY && s_pe.srcCapResult == SCR_NOT_SUP );
+		CHECK( s_pe.readyMs == t0 && s_pe.c.reject == 0 && s_pe.c.protocolErr == 0 );
+		CHECK( s_pe.active.kind == CT_PPS && !s_pe.targetPending );
+		n = stub_ntx;
+		stub_now = t0 + 4999;
+		step();
+		CHECK( stub_ntx == n );
+		stub_now = t0 + 5000;
+		step();
+		CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == 0x5103841Eu );
+	}
+}
+
+// Scan requests: BUSY, NO_CAPS, Rp, discarded send, order, errors.
+static void test_scan_rules( void )
+{
+	// BUSY in PE_WAIT_ACCEPT.
+	bring_up();
+	console_exec( "set 9 1.5" );
+	step();
+	CHECK( s_pe.state == PE_WAIT_ACCEPT );
+	CHECK( ctl_scan() == PE_REQ_BUSY && !s_pe.srcCapDue );
+
+	// NO_CAPS before the capabilities.
+	stub_reset();
+	out_init();
+	pe_init( &s_pe );
+	ctl_init( &s_pe, 0 );
+	step();
+	CHECK( ctl_scan() == PE_REQ_NO_CAPS && !s_pe.srcCapDue && s_pe.srcCapResult == SCR_NONE );
+
+	// SinkTxNG: no send until SinkTxOK.
+	bring_up();
+	CHECK( ctl_scan() == PE_REQ_OK );
+	stub_txOk = false;
+	int n = stub_ntx;
+	step();
+	stub_now += 1;
+	step();
+	stub_now += 100;
+	step();
+	CHECK( stub_ntx == n && s_pe.state == PE_READY && s_pe.srcCapDue );
+	stub_txOk = true;
+	stub_now += 1;
+	step();
+	CHECK( stub_ntx == n + 1 && pd_is_ctrl( last_tx()->header, PD_CTRL_GET_SOURCE_CAP ) );
+	CHECK( s_pe.state == PE_WAIT_SRC_CAP );
+
+	// Discarded send: the scan stays due and goes in a later step.
+	bring_up();
+	CHECK( ctl_scan() == PE_REQ_OK );
+	stub_txResult = PHY_TX_DISCARDED;
+	n = stub_ntx;
+	step();
+	CHECK( stub_ntx == n + 1 && s_pe.state == PE_READY && s_pe.srcCapDue );
+	stub_txResult = PHY_TX_OK;
+	step();
+	CHECK( stub_ntx == n + 2 && pd_is_ctrl( last_tx()->header, PD_CTRL_GET_SOURCE_CAP ) );
+	CHECK( s_pe.state == PE_WAIT_SRC_CAP && !s_pe.srcCapDue );
+
+	// No GoodCRC: Soft_Reset, as for a reply (the stub fails it too, so a
+	// Hard Reset follows). The caps after it end the scan.
+	bring_up();
+	CHECK( ctl_scan() == PE_REQ_OK );
+	stub_txResult = PHY_TX_FAIL;
+	n = stub_ntx;
+	step();
+	stub_txResult = PHY_TX_OK;
+	CHECK( stub_ntx == n + 3 && pd_is_ctrl( stub_tx[n].header, PD_CTRL_GET_SOURCE_CAP ) );
+	CHECK( pd_is_ctrl( stub_tx[n + 1].header, PD_CTRL_SOFT_RESET ) && stub_tx[n + 2].hardReset );
+	CHECK( s_pe.c.txFail == 2 && s_pe.c.softResetTx == 1 && !s_pe.srcCapDue );
+	CHECK( s_pe.state == PE_WAIT_CAPS && s_pe.srcCapResult == SCR_WAIT );
+	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
+	step();
+	CHECK( s_pe.srcCapResult == SCR_CAPS && s_pe.state == PE_WAIT_ACCEPT );
+
+	// Order: a due user Request goes before the scan.
+	ready_pps();
+	console_exec( "set 5 1.5" );
+	CHECK( ctl_scan() == PE_REQ_OK );
+	step();
+	CHECK( last_tx()->obj[0] == pd_rdo_pps( 4, 5000, 1500 ) && s_pe.state == PE_WAIT_ACCEPT );
+	CHECK( s_pe.srcCapDue );
+	accept_and_ready();
+	CHECK( s_pe.active.kind == CT_PPS && s_pe.active.mv == 5000 );
+	step();
+	CHECK( pd_is_ctrl( last_tx()->header, PD_CTRL_GET_SOURCE_CAP ) && s_pe.state == PE_WAIT_SRC_CAP );
+
+	// Order: a due keep-alive goes before the scan.
+	ready_pps();
+	stub_now = s_pe.readyMs + 5000;
+	CHECK( ctl_scan() == PE_REQ_OK );
+	step();
+	CHECK( last_tx()->obj[0] == 0x5103841Eu && s_pe.c.keepAlive == 1 && s_pe.srcCapDue );
+	accept_and_ready();
+	step();
+	CHECK( pd_is_ctrl( last_tx()->header, PD_CTRL_GET_SOURCE_CAP ) && s_pe.state == PE_WAIT_SRC_CAP );
+
+	// Unexpected message in the wait state: Soft_Reset (protocol error).
+	uint8_t bad[] = { PD_CTRL_ACCEPT, PD_CTRL_WAIT, PD_CTRL_PS_RDY, PD_CTRL_GET_SINK_CAP };
+	for ( unsigned i = 0; i < sizeof( bad ); i++ )
+	{
+		bring_up();
+		CHECK( ctl_scan() == PE_REQ_OK );
+		step();
+		stub_rx_ctrl( bad[i] );
+		step();
+		CHECK( pd_is_ctrl( last_tx()->header, PD_CTRL_SOFT_RESET ) );
+		CHECK( s_pe.state == PE_WAIT_SR_ACCEPT && s_pe.c.protocolErr == 1 );
+	}
+	// An extended message in the wait state: Soft_Reset.
+	bring_up();
+	CHECK( ctl_scan() == PE_REQ_OK );
+	step();
+	uint32_t ext = 0;
+	stub_rx( (uint16_t)( 0x8000u | ( 1u << 12 ) | ( 4u << 9 ) | 0x01a0u | 0x01u ), 1, &ext );
+	step();
+	CHECK( pd_is_ctrl( last_tx()->header, PD_CTRL_SOFT_RESET ) && s_pe.c.protocolErr == 1 );
+
+	// Hard Reset from the source in the wait state: the caps after it end
+	// the scan.
+	bring_up();
+	CHECK( ctl_scan() == PE_REQ_OK );
+	step();
+	stub_hardResets = 1;
+	step();
+	CHECK( s_pe.state == PE_WAIT_CAPS && !s_pe.srcCapDue && s_pe.srcCapResult == SCR_WAIT );
+	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
+	step();
+	CHECK( s_pe.srcCapResult == SCR_CAPS && last_tx()->obj[0] == 0x1104B12Cu );
+
+	// Soft_Reset from the source in the wait state: Accept, then the caps.
+	bring_up();
+	CHECK( ctl_scan() == PE_REQ_OK );
+	step();
+	stub_rx_ctrl( PD_CTRL_SOFT_RESET );
+	step();
+	CHECK( pd_is_ctrl( last_tx()->header, PD_CTRL_ACCEPT ) && s_pe.state == PE_WAIT_CAPS );
+	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
+	step();
+	CHECK( s_pe.srcCapResult == SCR_CAPS && s_pe.state == PE_WAIT_ACCEPT );
+
+	// The status text shows the wait state by name.
+	bring_up();
+	CHECK( ctl_scan() == PE_REQ_OK );
+	step();
+	(void)take_text();
+	console_exec( "status" );
+	CHECK( strstr( take_text(), "state=WAIT_SOURCE_CAP" ) != 0 );
+}
+
 int main( void )
 {
 	test_policy_attach();
@@ -457,5 +718,8 @@ int main( void )
 	test_policy_messages();
 	test_policy_collision();
 	test_status_text();
+	test_scan_caps();
+	test_scan_no_caps();
+	test_scan_rules();
 	return test_summary();
 }

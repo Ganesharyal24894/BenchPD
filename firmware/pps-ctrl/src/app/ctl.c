@@ -27,6 +27,11 @@ int ctl_set_5v( void )
 	return pe_request_5v( s_pe );
 }
 
+int ctl_scan( void )
+{
+	return pe_request_src_caps( s_pe );
+}
+
 const pe_t *ctl_pe( void )
 {
 	return s_pe;

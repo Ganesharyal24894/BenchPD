@@ -29,6 +29,10 @@ int ctl_set_pps( uint32_t mvIn, uint32_t maIn, ctl_set_t *r );
 // pe_request_5v(). Return PE_REQ_*.
 int ctl_set_5v( void );
 
+// Scan: pe_request_src_caps(). Return PE_REQ_OK, PE_REQ_BUSY or
+// PE_REQ_NO_CAPS. The result shows in ctl_pe()->srcCapResult.
+int ctl_scan( void );
+
 // Read-only state for the report text and a later display.
 const pe_t *ctl_pe( void );
 
