@@ -86,17 +86,58 @@ static void run( uint32_t ms )
 	}
 }
 
-static void key( uint8_t k, uint8_t kind )
+static void event( uint8_t kind, int steps )
 {
-	key_ev_t ev = { k, kind };
+	key_ev_t ev = { kind, (int16_t)steps };
 	panel_key( &ev, stub_now );
 	panel_step( stub_now );
 }
 
-static void keys( uint8_t k, uint8_t kind, int n )
+// One event with all steps (a fast turn), > 0 = right.
+static void turn( int steps )
+{
+	event( KEV_TURN, steps );
+}
+
+// n single clicks, > 0 = right.
+static void clicks( int n )
+{
+	for ( ; n > 0; n-- )
+		turn( 1 );
+	for ( ; n < 0; n++ )
+		turn( -1 );
+}
+
+static void press( void )
+{
+	event( KEV_SHORT, 0 );
+}
+
+static void hold( void )
+{
+	event( KEV_LONG, 0 );
+}
+
+static void holds( int n )
 {
 	for ( int i = 0; i < n; i++ )
-		key( k, kind );
+		hold();
+}
+
+// The knob and the switch for keys_step() (run_keys(), drive()).
+#define UP   false
+#define DOWN true
+static uint16_t s_count;
+
+static void keys_start( void )
+{
+	keys_init( UP, s_count, stub_now );
+}
+
+// Move the raw counter by n clicks, > 0 = right; the next pass sees it.
+static void knob( int n )
+{
+	s_count = (uint16_t)( s_count + n * KEYS_KNOB_DIR * KEYS_KNOB_COUNTS );
 }
 
 // Attach and a 5 V contract with caps (n PDOs), then the panel.
@@ -273,7 +314,7 @@ static bool sv_row( uint8_t k, const char *t, bool focus, bool edit )
 // Set V/I title, range line (y 48) and hint (y 56).
 static bool sv_side( const char *line, bool edit )
 {
-	const char *hint = edit ? "saves after 2 s" : "hold fwd: edit";
+	const char *hint = edit ? "saves after 2 s" : "press: edit";
 	gfx_init( &s_want );
 	gfx_text( &s_want, 80, 8, "Set V/I", true );
 	gfx_text( &s_want, centre_ink( line ), 48, line, true );
@@ -381,10 +422,11 @@ static bool on_heading( const char *t )
 #define on_scan() on_heading( "Scan charger" )
 #define on_limits() on_heading( "Limits" )
 
-// Home menu: move to the item (short fwd = next, owner), then open it
-// (long fwd).
+// Home menu: turn right to the item, then press.
 static void open_item( const char *label )
 {
+	if ( is_full() )
+		press(); // only shows the menu row (D58)
 	for ( int i = 0; i < 8; i++ )
 	{
 		gfx_init( &s_want );
@@ -393,10 +435,10 @@ static void open_item( const char *label )
 		gfx_text( &s_want, centre_adv( row ), 56, row, true );
 		if ( box_eq( 0, 49, 128, 64 ) )
 		{
-			key( KEY_FWD, KEV_LONG );
+			press();
 			return;
 		}
-		key( KEY_FWD, KEV_SHORT );
+		clicks( 1 );
 	}
 	CHECK( !"menu item not found" );
 }
@@ -411,8 +453,8 @@ static bool no_redraw( void )
 	return panel_gfx()->dirty == 0;
 }
 
-// Wait for the save of an edit (2 s after the last key event) and one
-// more pass, so a Request of the save goes out.
+// Wait for the save of an edit (2 s after the last turn) and one more
+// pass, so a Request of the save goes out.
 static void save( void )
 {
 	run( PANEL_SAVE_MS + 2 );
@@ -561,7 +603,7 @@ static void g_own_9v( void )
 static void g_h4_side( void )
 {
 	g_own_9v();
-	key( KEY_FWD, KEV_SHORT ); // menu on "Set V/I"
+	clicks( 1 ); // menu on "Set V/I"
 }
 
 static void g_h4_scan( void )
@@ -572,7 +614,7 @@ static void g_h4_scan( void )
 static void g_h4_limits( void )
 {
 	g_own_9v();
-	keys( KEY_FWD, KEV_SHORT, 2 ); // menu on "Limits"
+	clicks( 2 ); // menu on "Limits"
 }
 
 static void g_sa_list_v( void )
@@ -584,19 +626,19 @@ static void g_sa_list_v( void )
 static void g_sa_list_i( void )
 {
 	g_sa_list_v();
-	key( KEY_BACK, KEV_SHORT );
+	clicks( 1 );
 }
 
 static void g_sa_edit_v( void )
 {
 	g_sa_list_v();
-	key( KEY_FWD, KEV_LONG );
+	press();
 }
 
 static void g_sa_edit_i( void )
 {
 	g_sa_list_i();
-	key( KEY_FWD, KEV_LONG );
+	press();
 }
 
 static void g_sa_start( void )
@@ -621,19 +663,19 @@ static void g_sa_worst( void )
 static void g_sa_edit21( void )
 {
 	g_sa_worst();
-	key( KEY_FWD, KEV_LONG );
+	press();
 }
 
 static void g_home_worst( void )
 {
 	g_full_21v();
-	key( KEY_FWD, KEV_SHORT );
+	clicks( 1 );
 }
 
 static void g_home_fixed( void )
 {
 	start_5v();
-	key( KEY_FWD, KEV_SHORT );
+	clicks( 1 );
 }
 
 static void g_home_waiting( void )
@@ -644,7 +686,7 @@ static void g_home_waiting( void )
 	ctl_init( &s_pe, 0 );
 	panel_init( stub_now );
 	pass();
-	key( KEY_FWD, KEV_SHORT );
+	clicks( 1 );
 	CHECK( s_pe.npdo == 0 );
 }
 
@@ -656,8 +698,8 @@ static void g_home_refused( void )
 {
 	start_caps( FULL_PDO, 7 );
 	open_setvi();
-	key( KEY_FWD, KEV_LONG );
-	keys( KEY_FWD, KEV_SHORT, 100 );
+	press();
+	clicks( 100 );
 	CHECK( sv_v( "15.00V", true, true ) );
 	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
 	pass();
@@ -665,7 +707,7 @@ static void g_home_refused( void )
 	int n = stub_ntx;
 	save();
 	CHECK( stub_ntx == n && s_pe.active.kind == CT_FIXED );
-	key( KEY_BACK, KEV_LONG );
+	hold();
 	(void)take_text();
 }
 
@@ -678,8 +720,8 @@ static void g_home_refused_pps( void )
 	start_caps( FULL_PDO, 7 );
 	shell_set( "set 9 1.5" );
 	open_setvi();
-	key( KEY_FWD, KEV_LONG );
-	keys( KEY_FWD, KEV_SHORT, 60 );
+	press();
+	clicks( 60 );
 	CHECK( sv_v( "15.00V", true, true ) );
 	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
 	pass();
@@ -688,7 +730,7 @@ static void g_home_refused_pps( void )
 	int n = stub_ntx;
 	save();
 	CHECK( stub_ntx == n && s_pe.active.mv == 9000 && s_pe.target.mv == 9000 );
-	key( KEY_BACK, KEV_LONG );
+	hold();
 	CHECK( state_is( "REFUSED", "9.00V", "1.50A" ) && home_v( "9.00V" ) && home_i( "1.50A" ) );
 	(void)take_text();
 }
@@ -698,14 +740,14 @@ static void g_home_pending( void )
 {
 	g_own_9v();
 	open_setvi();
-	key( KEY_FWD, KEV_LONG );
-	keys( KEY_FWD, KEV_SHORT, 10 );
+	press();
+	clicks( 10 );
 	int n = stub_ntx;
 	for ( int i = 0; i < 2 * (int)PANEL_SAVE_MS && stub_ntx == n; i++ )
 		run( 1 );
 	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 5, 10000, 1500 ) );
 	CHECK( s_pe.state == PE_WAIT_ACCEPT && s_pe.targetPending && s_pe.active.mv == 9000 );
-	key( KEY_BACK, KEV_LONG );
+	hold();
 }
 
 static void g_sa_nopps( void )
@@ -725,7 +767,7 @@ static void g_limited( void )
 static void g_home_limited( void )
 {
 	g_limited();
-	key( KEY_FWD, KEV_SHORT );
+	clicks( 1 );
 }
 
 static void g_sa_limited( void )
@@ -739,7 +781,7 @@ static void g_home_limited_empty( void )
 {
 	start_5v();
 	shell_limits( "12 21 5", true );
-	keys( KEY_FWD, KEV_SHORT, 2 );
+	clicks( 2 );
 	CHECK( s_pe.active.kind == CT_FIXED );
 }
 
@@ -748,9 +790,9 @@ static void g_la( bool on, int focus, bool edit )
 	start_5v();
 	shell_limits( "4 12 2", on );
 	open_limits();
-	keys( KEY_BACK, KEV_SHORT, focus );
+	clicks( focus );
 	if ( edit )
-		key( KEY_FWD, KEV_LONG );
+		press();
 }
 static void g_la_on( void ) { g_la( true, 0, false ); }
 static void g_la_off( void ) { g_la( false, 0, false ); }
@@ -770,7 +812,7 @@ static void g_la_nopps( void )
 static void g_scanning( void )
 {
 	start_5v();
-	key( KEY_FWD, KEV_LONG );
+	press();
 }
 
 static void g_scan_own( void )
@@ -786,7 +828,7 @@ static void g_scan_own( void )
 static void g_scan_full( void )
 {
 	start_caps( FULL_PDO, 7 );
-	key( KEY_FWD, KEV_LONG );
+	press();
 	pass();
 	give_caps( FULL_PDO, 7, BENCH_CAPS_HDR );
 	pass();
@@ -794,11 +836,11 @@ static void g_scan_full( void )
 	panel_step( stub_now );
 }
 
-// Short back on row 1: the pointer wraps to row 7 (rows 3-7 show).
+// One click left on row 1: the pointer wraps to row 7 (rows 3-7 show).
 static void g_scan_full_end( void )
 {
 	g_scan_full();
-	key( KEY_FWD, KEV_SHORT );
+	clicks( -1 );
 }
 
 static void g_scan_noanswer( void )
@@ -826,7 +868,7 @@ static void g_scan_waiting( void )
 	ctl_init( &s_pe, 0 );
 	panel_init( stub_now );
 	pass();
-	key( KEY_FWD, KEV_LONG );
+	press();
 }
 
 // ---------------------------------------------------------------- 4d scenarios
@@ -859,20 +901,20 @@ static void g_rb_home( uint32_t o0, uint32_t o1 )
 {
 	console_exec( "readback on" );
 	answer_check( o0, o1 );
-	key( KEY_FWD, KEV_SHORT ); // menu on "Set V/I"
+	clicks( 1 ); // menu on "Set V/I"
 	(void)take_text();
 }
 
 static void g_h4_presets( void )
 {
 	g_own_9v();
-	keys( KEY_FWD, KEV_SHORT, 3 ); // menu on "Presets"
+	clicks( 3 ); // menu on "Presets"
 }
 
 static void g_h4_readback( void )
 {
 	g_own_9v();
-	keys( KEY_FWD, KEV_SHORT, 4 ); // menu on "Readback"
+	clicks( 4 ); // menu on "Readback"
 }
 
 static void g_home_rb( void )
@@ -905,9 +947,9 @@ static void g_pre_at( int k )
 	g_own_9v();
 	open_item( "Presets" );
 	if ( k > 5 )
-		keys( KEY_FWD, KEV_SHORT, 11 - k ); // up from slot 1 (wrap)
+		clicks( -( 11 - k ) ); // up from slot 1 (wrap)
 	else
-		keys( KEY_BACK, KEV_SHORT, k - 1 );
+		clicks( k - 1 );
 }
 static void g_pre_list( void ) { g_pre_at( 3 ); }
 static void g_pre_na( void ) { g_pre_at( 4 ); }
@@ -916,28 +958,28 @@ static void g_pre_scrolled( void ) { g_pre_at( 8 ); }
 static void g_pre_actions( void )
 {
 	g_pre_at( 3 );
-	key( KEY_FWD, KEV_LONG );
+	press();
 }
 
 static void g_pre_actions_save( void )
 {
 	g_pre_actions();
-	key( KEY_BACK, KEV_SHORT );
+	clicks( 1 );
 }
 
 static void g_pre_act_empty( void )
 {
 	g_pre_at( 5 );
-	key( KEY_FWD, KEV_LONG );
+	press();
 }
 
 // Use on slot 4 (12.00 V): refused, the text in the bottom line.
 static void g_pre_act_na( void )
 {
 	g_pre_at( 4 );
-	key( KEY_FWD, KEV_LONG );
+	press();
 	int n = stub_ntx;
-	key( KEY_FWD, KEV_LONG );
+	press();
 	pass();
 	CHECK( stub_ntx == n && !s_pe.targetPending );
 }
@@ -947,9 +989,9 @@ static void g_pre_refused_lim( void )
 {
 	g_limited();
 	open_item( "Presets" );
-	key( KEY_FWD, KEV_LONG );
+	press();
 	int n = stub_ntx;
-	key( KEY_FWD, KEV_LONG );
+	press();
 	pass();
 	CHECK( stub_ntx == n && !s_pe.targetPending );
 }
@@ -958,8 +1000,8 @@ static void g_pre_act_fixed( void )
 {
 	start_5v();
 	open_item( "Presets" );
-	keys( KEY_BACK, KEV_SHORT, 2 );
-	key( KEY_FWD, KEV_LONG );
+	clicks( 2 );
+	press();
 }
 
 // Readback menu at PPS 9.00 V 1.50 A.
@@ -973,8 +1015,8 @@ static void g_rbm_off( void ) { g_rbm_open(); }
 static void g_rbm_checking( void )
 {
 	g_rbm_open();
-	key( KEY_BACK, KEV_SHORT ); // Check
-	key( KEY_FWD, KEV_LONG );
+	clicks( 1 ); // Check
+	press();
 	CHECK( s_pe.ppsStDue );
 }
 
@@ -989,9 +1031,9 @@ static void g_rbm_vonly( void ) { g_rbm_result( ST_VONLY ); }
 static void g_rbm_full( void )
 {
 	g_rbm_open();
-	key( KEY_FWD, KEV_LONG ); // "Show on home" on: one check
+	press(); // "Show on home" on: one check
 	answer_check( ST_894CL );
-	key( KEY_BACK, KEV_SHORT ); // Check
+	clicks( 1 ); // Check
 	CHECK( ctl_readback_show() );
 }
 
@@ -999,8 +1041,8 @@ static void g_rbm_nopps( void )
 {
 	start_5v();
 	open_item( "Readback" );
-	key( KEY_BACK, KEV_SHORT );
-	key( KEY_FWD, KEV_LONG );
+	clicks( 1 );
+	press();
 }
 
 static void g_rbm_notsup( void )
@@ -1034,14 +1076,14 @@ static void g_rbm_noanswer( void )
 static int s_stMode;
 static int s_nChk;            // Get_PPS_Status count
 static uint32_t s_chkMs[128]; // their times
-static void drive( uint8_t raw, uint32_t ms );
+static void drive( bool down, uint32_t ms );
 
-// Full-screen home (D58): no key for PANEL_ROW_MS on home; the source
+// Full-screen home (D58): no turn or press for PANEL_ROW_MS on home; the source
 // answers Requests and PPS status checks (s_stMode).
 static void hide( void )
 {
-	keys_init( 0, stub_now );
-	drive( 0, PANEL_ROW_MS + 1 ); // the row hides at 5000 ms
+	keys_start();
+	drive( UP, PANEL_ROW_MS + 1 ); // the row hides at 5000 ms
 }
 static void gf_ok( void ) { g_own_9v(); hide(); }
 static void gf_worst( void ) { g_full_21v(); hide(); }
@@ -1301,27 +1343,30 @@ static void test_home_menu( void )
 	CHECK( menu_is( "Scan charger" ) );
 	CHECK( no_redraw() );
 
-	// One menu row: short fwd = next item through the 6 items of the test
-	// build, short back = previous item (owner, home menu only), wrap.
+	// One menu row: right = next item through the 6 items of the test
+	// build, left = previous item, wrap.
 	const char *items[] = { "Set V/I", "Limits", "Presets", "Readback", "Test item", "Scan charger" };
 	for ( int i = 0; i < 6; i++ )
 	{
-		key( KEY_FWD, KEV_SHORT );
+		clicks( 1 );
 		CHECK( menu_is( items[i] ) );
 	}
-	key( KEY_BACK, KEV_SHORT );
+	clicks( -1 );
 	CHECK( menu_is( "Test item" ) );
 	CHECK( state_is( "5V fixed", "5.00V", "3.00A" ) && home_v( "5.00V" ) );
-	// A repeat, a both-keys event and a long back do nothing here.
-	key( KEY_FWD, KEV_REPEAT );
-	key( KEY_BACK, KEV_REPEAT );
-	key( KEY_BOTH, KEV_SHORT );
-	key( KEY_BOTH, KEV_LONG );
-	key( KEY_BACK, KEV_LONG );
+	// A fast turn: several items at once, with wrap.
+	turn( 3 ); // Scan charger, Set V/I, Limits
+	CHECK( menu_is( "Limits" ) );
+	turn( -4 );
+	CHECK( menu_is( "Readback" ) );
+	turn( 13 ); // two full rounds and one more
+	CHECK( menu_is( "Test item" ) );
+	// A hold does nothing here.
+	hold();
 	CHECK( on_home() && menu_is( "Test item" ) );
-	// Long fwd opens the item.
+	// A press opens the item.
 	s_testOpened = 0;
-	key( KEY_FWD, KEV_LONG );
+	press();
 	CHECK( s_testOpened == 1 );
 
 	// A shell set point shows on home.
@@ -1340,30 +1385,30 @@ static void test_setvi_list( void )
 	CHECK( on_setvi() && sv_v( "5.00V", true, false ) && sv_i( "1.00A", false, false ) );
 	CHECK( sv_side( PPS_V_FLOOR_MV == 4000u ? "4.0-11.0V max 3.00A" : "3.3-11.0V max 3.00A", false ) );
 	CHECK( no_redraw() );
-	// Short back/fwd move the pointer down/up (D49); it wraps at both ends.
-	key( KEY_BACK, KEV_SHORT );
+	// Right/left move the pointer down/up (D62); it wraps at both ends.
+	clicks( 1 );
 	CHECK( sv_v( "5.00V", false, false ) && sv_i( "1.00A", true, false ) );
-	key( KEY_BACK, KEV_SHORT ); // I -> V
+	clicks( 1 ); // I -> V
 	CHECK( sv_v( "5.00V", true, false ) );
-	key( KEY_FWD, KEV_SHORT ); // V -> I
+	clicks( -1 ); // V -> I
 	CHECK( sv_i( "1.00A", true, false ) );
-	key( KEY_FWD, KEV_SHORT );
+	clicks( -1 );
 	CHECK( sv_v( "5.00V", true, false ) );
-	// Repeat and both keys do nothing; nothing is sent.
+	// A fast turn wraps too. Nothing is sent.
 	int n = stub_ntx;
-	keys( KEY_FWD, KEV_REPEAT, 5 );
-	key( KEY_BOTH, KEV_SHORT );
-	key( KEY_BOTH, KEV_LONG );
+	turn( 3 );
+	CHECK( sv_i( "1.00A", true, false ) );
+	turn( -5 );
 	run( 3000 );
 	CHECK( sv_v( "5.00V", true, false ) && stub_ntx == n );
-	// Hold back: home, menu on "Set V/I".
-	key( KEY_BACK, KEV_LONG );
+	// Hold: home, menu on "Set V/I".
+	hold();
 	CHECK( on_home() && menu_is( "Set V/I" ) );
 	// Each open starts on V in list mode.
-	key( KEY_FWD, KEV_LONG );
-	key( KEY_BACK, KEV_SHORT );
-	key( KEY_BACK, KEV_LONG );
-	key( KEY_FWD, KEV_LONG );
+	press();
+	clicks( 1 );
+	hold();
+	press();
 	CHECK( sv_v( "5.00V", true, false ) );
 	(void)take_text();
 }
@@ -1374,13 +1419,13 @@ static void test_setvi_edit( void )
 	char t[VIEW_MAX + 1];
 	start_5v();
 	open_setvi();
-	key( KEY_FWD, KEV_LONG ); // edit V
+	press(); // edit V
 	CHECK( sv_v( "5.00V", true, true ) && sv_side( PPS_V_FLOOR_MV == 4000u ? "4.0-11.0V max 3.00A" : "3.3-11.0V max 3.00A", true ) );
 	CHECK( no_redraw() );
 
-	// One step up; the save at 2000 ms after the last key event, not 1999.
+	// One step up; the save at 2000 ms after the last turn, not 1999.
 	int n = stub_ntx;
-	key( KEY_FWD, KEV_SHORT );
+	clicks( 1 );
 	CHECK( sv_v( "5.10V", true, true ) );
 	run( PANEL_SAVE_MS ); // to 1999 ms
 	CHECK( stub_ntx == n && !s_pe.targetPending && sv_v( "5.10V", true, true ) );
@@ -1392,49 +1437,45 @@ static void test_setvi_edit( void )
 	run( 3000 );
 	CHECK( stub_ntx == n + 1 && s_pe.active.mv == 5100 );
 
-	// Short presses and repeat ticks: the timer restarts at each one.
+	// The timer restarts at each turn.
 	n = stub_ntx;
-	key( KEY_FWD, KEV_LONG );
-	keys( KEY_FWD, KEV_REPEAT, 5 );
+	press();
+	turn( 5 );
 	run( 1500 );
-	keys( KEY_BACK, KEV_SHORT, 2 );
+	clicks( -2 );
 	run( 1500 );
 	CHECK( stub_ntx == n && sv_v( "5.40V", true, true ) );
-	// A long press does nothing in edit mode (long back is not home).
-	key( KEY_BACK, KEV_LONG );
-	key( KEY_FWD, KEV_LONG );
-	key( KEY_BOTH, KEV_SHORT );
-	CHECK( on_setvi() && sv_v( "5.40V", true, true ) );
-	key( KEY_FWD, KEV_SHORT ); // restart the timer
-	key( KEY_BACK, KEV_SHORT );
+	// A turn with no change of the value restarts it too.
+	clicks( 1 );
+	clicks( -1 );
 	run( PANEL_SAVE_MS + 2 );
 	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 4, 5400, 1000 ) );
 	accept_and_ready();
 
 	// I: clamp at 1.00 A and at the APDO limit (3.00 A at 5.40 V).
-	key( KEY_BACK, KEV_SHORT ); // pointer on I
-	key( KEY_FWD, KEV_LONG );
-	key( KEY_BACK, KEV_SHORT );
+	clicks( 1 ); // pointer on I
+	press();
+	clicks( -1 );
 	CHECK( sv_i( "1.00A", true, true ) );
-	keys( KEY_FWD, KEV_REPEAT, 60 );
+	turn( 60 );
 	CHECK( sv_i( "3.00A", true, true ) );
 	save();
 	CHECK( sv_i( "3.00A", true, false ) ); // the pointer stays on I
 	accept_and_ready();
 
 	// V up to 5.90 V keeps 3.00 A; the next step cuts it to 2.75 A (D3).
-	key( KEY_BACK, KEV_SHORT ); // pointer on V
-	key( KEY_FWD, KEV_LONG );
-	keys( KEY_FWD, KEV_SHORT, 5 );
+	clicks( 1 ); // pointer on V
+	press();
+	clicks( 5 );
 	CHECK( sv_v( "5.90V", true, true ) && sv_i( "3.00A", false, true ) );
-	key( KEY_FWD, KEV_SHORT );
+	clicks( 1 );
 	CHECK( sv_v( "6.00V", true, true ) && sv_i( "2.75A", false, true ) );
-	key( KEY_BACK, KEV_SHORT );
+	clicks( -1 );
 	CHECK( sv_v( "5.90V", true, true ) && sv_i( "2.75A", false, true ) );
 	// Clamp at both ends of the range.
-	keys( KEY_FWD, KEV_REPEAT, 100 );
+	turn( 100 );
 	CHECK( sv_v( "11.00V", true, true ) );
-	keys( KEY_BACK, KEV_REPEAT, 100 );
+	turn( -100 );
 	view_volts( MIN_MV, t );
 	CHECK( sv_v( t, true, true ) );
 	n = stub_ntx;
@@ -1444,17 +1485,17 @@ static void test_setvi_edit( void )
 
 	// An edit with no step sends nothing.
 	n = stub_ntx;
-	key( KEY_FWD, KEV_LONG );
+	press();
 	save();
 	CHECK( stub_ntx == n && !s_pe.targetPending );
 	// An edit that ends at its start value sends nothing (D34).
-	key( KEY_FWD, KEV_LONG );
-	keys( KEY_FWD, KEV_SHORT, 3 );
-	keys( KEY_BACK, KEV_SHORT, 3 );
+	press();
+	clicks( 3 );
+	clicks( -3 );
 	save();
 	CHECK( stub_ntx == n && !s_pe.targetPending );
-	// Hold back in list mode: home.
-	key( KEY_BACK, KEV_LONG );
+	// Hold in list mode: home.
+	hold();
 	CHECK( on_home() && state_is( "PPS OK", t, "2.75A" ) && home_v( t ) && home_i( "2.75A" ) );
 	(void)take_text();
 
@@ -1463,9 +1504,9 @@ static void test_setvi_edit( void )
 	start_5v();
 	n = stub_ntx;
 	open_setvi();
-	key( KEY_FWD, KEV_LONG );
-	key( KEY_FWD, KEV_SHORT );
-	key( KEY_BACK, KEV_SHORT );
+	press();
+	clicks( 1 );
+	clicks( -1 );
 	save();
 	run( 100 );
 	CHECK( stub_ntx == n && s_pe.active.kind == CT_FIXED && !s_pe.targetPending );
@@ -1478,8 +1519,8 @@ static void test_setvi_edit( void )
 	open_setvi(); // the panel shows the target
 	CHECK( sv_v( "9.20V", true, false ) );
 	n = stub_ntx;
-	key( KEY_FWD, KEV_LONG );
-	keys( KEY_BACK, KEV_SHORT, 2 ); // 9.00 V = the active contract
+	press();
+	clicks( -2 ); // 9.00 V = the active contract
 	save();
 	CHECK( stub_ntx == n && !s_pe.targetPending && s_pe.target.mv == 9000 );
 	stub_txOk = true;
@@ -1495,8 +1536,8 @@ static void test_setvi_commit( void )
 	// user went home.
 	start_5v();
 	open_setvi();
-	key( KEY_FWD, KEV_LONG );
-	keys( KEY_FWD, KEV_SHORT, 2 );
+	press();
+	clicks( 2 );
 	run( PANEL_SAVE_MS - 1 );
 	console_exec( "set 9 1.5" );
 	step();
@@ -1504,7 +1545,7 @@ static void test_setvi_commit( void )
 	int n = stub_ntx;
 	run( 3 ); // the save: BUSY
 	CHECK( stub_ntx == n && sv_v( "5.20V", true, false ) );
-	key( KEY_BACK, KEV_LONG );
+	hold();
 	CHECK( on_home() && home_v( "5.20V" ) ); // the saved value waits
 	accept_and_ready();
 	CHECK( s_pe.active.mv == 9000 );
@@ -1517,8 +1558,8 @@ static void test_setvi_commit( void )
 
 	// REFUSED shows on home: the charger drops its APDOs before the save.
 	open_setvi();
-	key( KEY_FWD, KEV_LONG );
-	key( KEY_FWD, KEV_SHORT );
+	press();
+	clicks( 1 );
 	give_caps( BENCH_PDO, 3, BENCH_CAPS_HDR );
 	pass();
 	accept_and_ready();
@@ -1526,7 +1567,7 @@ static void test_setvi_commit( void )
 	n = stub_ntx;
 	save();
 	CHECK( stub_ntx == n );
-	key( KEY_BACK, KEV_LONG );
+	hold();
 	CHECK( state_is( "REFUSED", "5.00V", "3.00A" ) && home_range( "no PPS", "" ) );
 	run( 3000 );
 	CHECK( state_is( "REFUSED", "5.00V", "3.00A" ) );
@@ -1534,13 +1575,13 @@ static void test_setvi_commit( void )
 	// With no PPS range the set point does not move.
 	open_setvi();
 	CHECK( sv_side( "no PPS", false ) );
-	key( KEY_FWD, KEV_LONG );
-	key( KEY_FWD, KEV_SHORT );
+	press();
+	clicks( 1 );
 	CHECK( sv_v( "5.00V", true, true ) );
 	save();
 	CHECK( stub_ntx == n );
 	// New capabilities end the REFUSED text.
-	key( KEY_BACK, KEV_LONG );
+	hold();
 	CHECK( state_is( "REFUSED", "5.00V", "3.00A" ) );
 	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
 	pass();
@@ -1557,18 +1598,22 @@ static void test_gap( void )
 	static const uint32_t caps[3] = { 0x0801912cu, 0xc076213cu, 0xc0dc5a28u };
 	start_caps( caps, 3 );
 	open_setvi();
-	key( KEY_BACK, KEV_SHORT );
-	key( KEY_FWD, KEV_LONG );
-	keys( KEY_FWD, KEV_SHORT, 20 ); // 2.00 A
+	clicks( 1 );
+	press();
+	clicks( 20 ); // 2.00 A
 	save();
 	accept_and_ready();
-	key( KEY_BACK, KEV_SHORT );
-	key( KEY_FWD, KEV_LONG );
-	keys( KEY_FWD, KEV_SHORT, 9 );
+	clicks( 1 );
+	press();
+	clicks( 9 );
 	CHECK( sv_v( "5.90V", true, true ) && sv_i( "2.00A", false, true ) );
-	key( KEY_FWD, KEV_SHORT );
+	clicks( 1 );
 	CHECK( sv_v( "9.00V", true, true ) && sv_i( "2.00A", false, true ) );
-	key( KEY_BACK, KEV_SHORT );
+	clicks( -1 );
+	CHECK( sv_v( "5.90V", true, true ) );
+	turn( 3 ); // one fast turn over the gap and back: 9.00, 9.10, 9.20 V
+	CHECK( sv_v( "9.20V", true, true ) );
+	turn( -3 );
 	CHECK( sv_v( "5.90V", true, true ) );
 	int n = stub_ntx;
 	save();
@@ -1587,32 +1632,33 @@ static void test_limits( void )
 	view_volts( LIM_V_LO, lo );
 	CHECK( on_limits() && limits_is( "off", lo, "21.00V", "5.00A", 0, false, "PPS 3.3-11.0V 3.00A" ) );
 	CHECK( no_redraw() );
-	// The pointer wraps (D49): row 1 fwd to row 4, row 4 back to row 1.
-	key( KEY_FWD, KEV_SHORT );
+	// The pointer wraps (D62): row 1 left to row 4, row 4 right to row 1.
+	clicks( -1 );
 	CHECK( limits_is( "off", lo, "21.00V", "5.00A", 3, false, "PPS 3.3-11.0V 3.00A" ) );
-	key( KEY_BACK, KEV_SHORT );
+	clicks( 1 );
 	CHECK( limits_is( "off", lo, "21.00V", "5.00A", 0, false, "PPS 3.3-11.0V 3.00A" ) );
-	keys( KEY_FWD, KEV_REPEAT, 3 ); // repeat: nothing
-	key( KEY_BOTH, KEV_LONG );
+	turn( 7 ); // a fast turn wraps too
+	CHECK( limits_is( "off", lo, "21.00V", "5.00A", 3, false, "PPS 3.3-11.0V 3.00A" ) );
+	turn( -11 );
 	CHECK( limits_is( "off", lo, "21.00V", "5.00A", 0, false, "PPS 3.3-11.0V 3.00A" ) );
 
-	// Hold fwd on the switch row: on at once (no edit mode), values stay.
-	key( KEY_FWD, KEV_LONG );
+	// A press on the switch row: on at once (no edit mode), values stay.
+	press();
 	CHECK( s_pe.user.on && limits_is( "on", lo, "21.00V", "5.00A", 0, false, "PPS 3.3-11.0V 3.00A" ) );
 	CHECK( !s_pe.targetPending ); // the defaults cut nothing
-	key( KEY_FWD, KEV_LONG );
+	press();
 	CHECK( !s_pe.user.on );
-	key( KEY_FWD, KEV_LONG );
+	press();
 
 	// Edit max V: steps, bounds, min <= max; the save clamps the live set
 	// point and its Request goes out.
-	key( KEY_BACK, KEV_SHORT );
-	key( KEY_BACK, KEV_SHORT ); // max V
-	key( KEY_FWD, KEV_LONG );
+	clicks( 1 );
+	clicks( 1 ); // max V
+	press();
 	CHECK( limits_is( "on", lo, "21.00V", "5.00A", 2, true, "PPS 3.3-11.0V 3.00A" ) );
-	key( KEY_FWD, KEV_SHORT ); // 21.00 V is the top
+	clicks( 1 ); // 21.00 V is the top
 	CHECK( limits_is( "on", lo, "21.00V", "5.00A", 2, true, "PPS 3.3-11.0V 3.00A" ) );
-	keys( KEY_BACK, KEV_REPEAT, 140 ); // 7.00 V
+	turn( -140 ); // 7.00 V
 	CHECK( limits_is( "on", lo, "7.00V", "5.00A", 2, true, "PPS 3.3-11.0V 3.00A" ) );
 	CHECK( s_pe.user.maxMv == LIM_V_HI ); // takes effect at the save
 	int n = stub_ntx;
@@ -1623,37 +1669,37 @@ static void test_limits( void )
 	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 5, 7000, 1500 ) );
 	accept_and_ready();
 	// Max V down to min V: it stops at min V.
-	key( KEY_FWD, KEV_LONG );
-	keys( KEY_BACK, KEV_REPEAT, 100 );
+	press();
+	turn( -100 );
 	CHECK( limits_is( "on", lo, lo, "5.00A", 2, true, "PPS 3.3-11.0V 3.00A" ) );
-	keys( KEY_FWD, KEV_SHORT, 20 ); // back up to MIN + 2.00 V (below 7.00 V)
+	clicks( 20 ); // back up to MIN + 2.00 V (below 7.00 V)
 	save();
 	accept_and_ready();
 	// Min V up to max V: it stops at max V.
 	char hi[VIEW_MAX + 1];
 	view_volts( (uint16_t)( LIM_V_LO + 2000u ), hi );
-	key( KEY_FWD, KEV_SHORT ); // min V
-	key( KEY_FWD, KEV_LONG );
-	keys( KEY_FWD, KEV_REPEAT, 100 );
+	clicks( -1 ); // min V
+	press();
+	turn( 100 );
 	CHECK( limits_is( "on", hi, hi, "5.00A", 1, true, "PPS 3.3-11.0V 3.00A" ) );
-	keys( KEY_BACK, KEV_REPEAT, 100 );
+	turn( -100 );
 	CHECK( limits_is( "on", lo, hi, "5.00A", 1, true, "PPS 3.3-11.0V 3.00A" ) );
 	save();
 	// Max I: 1.00 A to 5.00 A; a lower max I cuts the current.
-	key( KEY_FWD, KEV_SHORT ); // switch
-	key( KEY_FWD, KEV_SHORT ); // max I (wrap)
-	key( KEY_FWD, KEV_LONG );
-	keys( KEY_FWD, KEV_SHORT, 3 );
+	clicks( -1 ); // switch
+	clicks( -1 ); // max I (wrap)
+	press();
+	clicks( 3 );
 	CHECK( limits_is( "on", lo, hi, "5.00A", 3, true, "PPS 3.3-11.0V 3.00A" ) );
-	keys( KEY_BACK, KEV_REPEAT, 100 );
+	turn( -100 );
 	CHECK( limits_is( "on", lo, hi, "1.00A", 3, true, "PPS 3.3-11.0V 3.00A" ) );
 	n = stub_ntx;
 	save();
 	uint16_t top = (uint16_t)( LIM_V_LO + 2000u ); // max V now
 	CHECK( s_pe.user.maxMa == 1000 && last_tx()->obj[0] == pd_rdo_pps( top <= 5900u ? 4 : 5, top, 1000 ) );
 	accept_and_ready();
-	// Hold back: home; the range is the effective range with the L tag.
-	key( KEY_BACK, KEV_LONG );
+	// Hold: home; the range is the effective range with the L tag.
+	hold();
 	CHECK( on_home() && menu_is( "Limits" ) && state_is( "PPS OK", hi, "1.00A" ) );
 	char r1[24];
 	snprintf( r1, sizeof( r1 ), "%u.%u-%u.%uV", LIM_V_LO / 1000u, LIM_V_LO / 100u % 10u, top / 1000u,
@@ -1662,15 +1708,15 @@ static void test_limits( void )
 	CHECK( gfx_get( panel_gfx(), 65, 32 ) ); // the tag
 	// Limits off: the charger range again; the values stay.
 	open_limits();
-	key( KEY_FWD, KEV_LONG );
+	press();
 	CHECK( !s_pe.user.on && s_pe.user.maxMv == top && s_pe.user.maxMa == 1000 );
 	CHECK( limits_is( "off", lo, hi, "1.00A", 0, false, "PPS 3.3-11.0V 3.00A" ) );
-	key( KEY_BACK, KEV_LONG );
+	hold();
 	CHECK( home_range( OWN_R1, "max 3.00A" ) && !gfx_get( panel_gfx(), 65, 32 ) );
 	// On, nothing cut: no tag (the frame equals home-h4-side-state-one-row).
 	shell_set( "set 9 1.5" );
 	shell_limits( PPS_V_FLOOR_MV == 4000u ? "4 21 5" : "3.3 21 5", true );
-	key( KEY_BACK, KEV_SHORT ); // menu on "Set V/I"
+	clicks( -1 ); // menu on "Set V/I"
 	CHECK( s_pe.user.on && menu_is( "Set V/I" ) );
 	CHECK( golden_eq( PPS_V_FLOOR_MV == 4000u ? "home-h4-side-state-one-row" : "home-h4-side-state-one-row-f0" ) );
 	(void)take_text();
@@ -1683,44 +1729,50 @@ static void test_scan_list( void )
 	g_scan_own();
 	CHECK( scan_list_is( OWN_ROWS, 5, 0, 0 ) );
 	CHECK( no_redraw() );
-	key( KEY_BACK, KEV_SHORT );
+	clicks( 1 );
 	CHECK( scan_list_is( OWN_ROWS, 5, 1, 0 ) );
-	key( KEY_FWD, KEV_SHORT );
-	key( KEY_FWD, KEV_SHORT ); // row 1 fwd: row 5
+	clicks( -1 );
+	clicks( -1 ); // row 1 left: row 5
 	CHECK( scan_list_is( OWN_ROWS, 5, 4, 0 ) );
-	key( KEY_BACK, KEV_SHORT ); // row 5 back: row 1
+	clicks( 1 ); // row 5 right: row 1
 	CHECK( scan_list_is( OWN_ROWS, 5, 0, 0 ) );
-	// Repeat, long fwd and both keys do nothing; long back: home.
+	// A press does nothing; hold: home.
 	int n = stub_ntx;
-	keys( KEY_FWD, KEV_REPEAT, 3 );
-	key( KEY_FWD, KEV_LONG );
-	key( KEY_BOTH, KEV_SHORT );
+	press();
 	CHECK( scan_list_is( OWN_ROWS, 5, 0, 0 ) && stub_ntx == n );
-	key( KEY_BACK, KEV_LONG );
+	hold();
 	CHECK( on_home() && menu_is( "Scan charger" ) );
 
-	// 7 rows (D49): fwd on row 1 shows rows 3-7 (pointer on 7); back then
+	// 7 rows (D62): left on row 1 shows rows 3-7 (pointer on 7); right then
 	// shows rows 1-5 (pointer on 1). Steps keep the pointer visible.
 	g_scan_full();
 	CHECK( scan_list_is( FULL_ROWS, 7, 0, 0 ) );
-	key( KEY_FWD, KEV_SHORT );
+	clicks( -1 );
 	CHECK( scan_list_is( FULL_ROWS, 7, 6, 2 ) && golden_eq( "scan-v3-full-7-pdos-end" ) );
-	key( KEY_BACK, KEV_SHORT );
+	clicks( 1 );
 	CHECK( scan_list_is( FULL_ROWS, 7, 0, 0 ) && golden_eq( "scan-v3-full-7-pdos" ) );
-	keys( KEY_BACK, KEV_SHORT, 4 );
+	clicks( 4 );
 	CHECK( scan_list_is( FULL_ROWS, 7, 4, 0 ) );
-	key( KEY_BACK, KEV_SHORT );
+	clicks( 1 );
 	CHECK( scan_list_is( FULL_ROWS, 7, 5, 1 ) );
-	key( KEY_BACK, KEV_SHORT );
+	clicks( 1 );
 	CHECK( scan_list_is( FULL_ROWS, 7, 6, 2 ) );
-	keys( KEY_FWD, KEV_SHORT, 4 );
+	clicks( -4 );
 	CHECK( scan_list_is( FULL_ROWS, 7, 2, 2 ) );
-	key( KEY_FWD, KEV_SHORT );
+	clicks( -1 );
 	CHECK( scan_list_is( FULL_ROWS, 7, 1, 1 ) );
 	CHECK( no_redraw() );
+	// A fast turn: many rows at once, with wrap, the pointer visible.
+	turn( 4 ); // row 6
+	CHECK( scan_list_is( FULL_ROWS, 7, 5, 1 ) );
+	turn( 10 ); // row 6 -> row 2 (wrap)
+	CHECK( scan_list_is( FULL_ROWS, 7, 1, 1 ) );
+	turn( -3 ); // row 2 -> row 6 (wrap)
+	CHECK( scan_list_is( FULL_ROWS, 7, 5, 1 ) );
+	turn( -4 );
 
 	// New capabilities with fewer rows: the pointer and the first row clamp.
-	keys( KEY_BACK, KEV_SHORT, 5 ); // row 7
+	clicks( 5 ); // row 7
 	give_caps( FULL_PDO, 6, BENCH_CAPS_HDR );
 	pass();
 	accept_and_ready();
@@ -1733,8 +1785,8 @@ static void test_scan_list( void )
 	CHECK( scan_list_is( FULL_ROWS, 5, 4, 0 ) );
 
 	// A new open starts on row 1.
-	key( KEY_BACK, KEV_LONG );
-	key( KEY_FWD, KEV_LONG );
+	hold();
+	press();
 	pass();
 	give_caps( FULL_PDO, 7, BENCH_CAPS_HDR );
 	pass();
@@ -1791,11 +1843,11 @@ static void test_scan_rescan( void )
 	s_srcN = 5;
 	s_srcMute = s_srcNotSup = false;
 	s_gsc = 0;
-	key( KEY_FWD, KEV_LONG ); // open Scan charger
+	press(); // open Scan charger
 	CHECK( scan_msg_is( "scanning" ) );
 	src_run( 100 );
 	CHECK( s_gsc == 1 && scan_list_is( OWN_ROWS, 5, 0, 0 ) );
-	key( KEY_BACK, KEV_SHORT );
+	clicks( 1 );
 	CHECK( scan_list_is( OWN_ROWS, 5, 1, 0 ) );
 
 	// Cadence: 3 s after each answer; the same caps: no redraw, the
@@ -1809,7 +1861,7 @@ static void test_scan_rescan( void )
 	CHECK( s_pe.active.rdo == rdo && s_pe.active.kind == CT_PPS && s_pe.c.hardResetTx == 0 );
 	CHECK( (int)( s_pe.c.requests - s_pe.c.keepAlive ) - ( req - (int)ka ) >= 3 ); // one Request per answer
 	CHECK( s_pe.c.softResetTx == 0 && s_pe.c.protocolErr == 0 );
-	key( KEY_FWD, KEV_SHORT );
+	clicks( -1 );
 	CHECK( golden_eq( "scan-v3-owner-5-pdos" ) );
 
 	// New caps: the list updates in place.
@@ -1817,7 +1869,7 @@ static void test_scan_rescan( void )
 	s_srcN = 7;
 	src_run( 3100 );
 	CHECK( scan_list_is( FULL_ROWS, 7, 0, 0 ) );
-	keys( KEY_FWD, KEV_SHORT, 1 ); // row 7
+	clicks( -1 ); // row 7
 	CHECK( scan_list_is( FULL_ROWS, 7, 6, 2 ) );
 	// Fewer rows: the pointer clamps.
 	s_srcPdo = BENCH_PDO;
@@ -1839,7 +1891,7 @@ static void test_scan_rescan( void )
 	s_srcNotSup = false;
 
 	// Leaving the screen stops the rescans.
-	key( KEY_BACK, KEV_LONG );
+	hold();
 	g = s_gsc;
 	src_run( 10000 );
 	CHECK( s_gsc == g && on_home() );
@@ -1848,7 +1900,7 @@ static void test_scan_rescan( void )
 	start_5v();
 	s_srcMute = true;
 	s_gsc = 0;
-	key( KEY_FWD, KEV_LONG );
+	press();
 	src_run( 100 );
 	CHECK( scan_msg_is( "no answer" ) );
 	panel_gfx()->dirty = 0;
@@ -1866,7 +1918,7 @@ static void test_scan_rescan( void )
 	src_run( 3100 );
 	CHECK( s_gsc == g + 1 && s_pe.active.mv == 9000 );
 	CHECK( stub_now - t > PANEL_RESCAN_MS );
-	key( KEY_BACK, KEV_LONG );
+	hold();
 	(void)take_text();
 }
 
@@ -1884,7 +1936,7 @@ static void test_review_panel( void )
 	s_srcN = 2;
 	s_srcMute = s_srcNotSup = false;
 	int n = stub_ntx;
-	key( KEY_FWD, KEV_LONG ); // Scan charger
+	press(); // Scan charger
 	src_run( 200 );
 	bool up = false;
 	for ( int i = n; i < stub_ntx; i++ )
@@ -1892,7 +1944,7 @@ static void test_review_panel( void )
 			stub_tx[i].nobj == 1 && RDO_POS( stub_tx[i].obj[0] ) > 1 && RDO_PPS_MV( stub_tx[i].obj[0] ) > 7000 )
 			up = true;
 	CHECK( !up && s_pe.active.kind == CT_FIXED );
-	key( KEY_BACK, KEV_LONG );
+	hold();
 	s_srcPdo = BENCH_PDO;
 	s_srcN = 5;
 	(void)take_text();
@@ -1905,14 +1957,14 @@ static void test_review_panel( void )
 	settings_t st;
 	settings_load( &st );
 	open_limits();
-	keys( KEY_BACK, KEV_SHORT, 2 ); // max V
-	key( KEY_FWD, KEV_LONG );
-	key( KEY_BACK, KEV_SHORT ); // 20.90 V
+	clicks( 2 ); // max V
+	press();
+	clicks( -1 ); // 20.90 V
 	fake_flip = 3; // the program changes one byte: read-back differs
 	save();
 	run( 300 );
 	CHECK( settings_state() == SET_FAILED && s_pe.user.maxMv == 20900 );
-	key( KEY_BACK, KEV_LONG ); // home: the save goes again
+	hold(); // home: the save goes again
 	CHECK( settings_state() == SET_PENDING );
 	run( 300 );
 	CHECK( settings_state() == SET_SAVED );
@@ -1920,31 +1972,31 @@ static void test_review_panel( void )
 	CHECK( settings_load( &st ) == SET_LOAD_OK && st.lim.maxMv == 20900 );
 	// The same with an edit back to the same value: the save goes again.
 	open_limits();
-	keys( KEY_BACK, KEV_SHORT, 2 );
-	key( KEY_FWD, KEV_LONG );
-	key( KEY_BACK, KEV_SHORT );
+	clicks( 2 );
+	press();
+	clicks( -1 );
 	fake_flip = 3;
 	save();
 	run( 300 );
 	CHECK( settings_state() == SET_FAILED );
-	key( KEY_FWD, KEV_LONG );
-	key( KEY_FWD, KEV_SHORT );
-	key( KEY_BACK, KEV_SHORT ); // the same value as now
+	press();
+	clicks( 1 );
+	clicks( -1 ); // the same value as now
 	save();
 	run( 300 );
 	CHECK( settings_state() == SET_SAVED );
-	key( KEY_BACK, KEV_LONG );
+	hold();
 
 	// 6. A shell "limit" during a Limits edit stays; only the edited value
 	// is applied at the save.
 	open_limits();
-	keys( KEY_BACK, KEV_SHORT, 2 ); // max V
-	key( KEY_FWD, KEV_LONG );
+	clicks( 2 ); // max V
+	press();
 	console_exec( "limit 4 20.8 3" ); // max I 3.00 A from the shell
-	keys( KEY_BACK, KEV_SHORT, 10 ); // the edit copy: 19.80 V
+	clicks( -10 ); // the edit copy: 19.80 V
 	save();
 	CHECK( s_pe.user.maxMv == 19800 && s_pe.user.maxMa == 3000 && s_pe.user.minMv == 4000 );
-	key( KEY_BACK, KEV_LONG );
+	hold();
 	settings_init( 0 );
 	(void)take_text();
 }
@@ -1953,27 +2005,27 @@ static void test_review_panel( void )
 static void test_scan_status( void )
 {
 	start_5v();
-	key( KEY_FWD, KEV_LONG );
+	press();
 	CHECK( on_scan() && scan_msg_is( "scanning" ) );
 	int n = stub_ntx;
 	pass();
 	CHECK( stub_ntx == n + 1 && pd_is_ctrl( last_tx()->header, PD_CTRL_GET_SOURCE_CAP ) );
 	run( T_SENDER_RESPONSE_MS + 2 );
 	CHECK( s_pe.state == PE_READY && scan_msg_is( "no answer" ) );
-	key( KEY_BACK, KEV_LONG );
-	key( KEY_FWD, KEV_LONG );
+	hold();
+	press();
 	pass();
 	stub_rx_ctrl( PD_CTRL_NOT_SUPPORTED );
 	pass();
 	CHECK( scan_msg_is( "not supported" ) );
-	key( KEY_BACK, KEV_LONG );
+	hold();
 
 	// BUSY: the scan goes when the negotiation ends.
 	console_exec( "set 9 1.5" );
 	step();
 	CHECK( s_pe.state == PE_WAIT_ACCEPT );
 	n = stub_ntx;
-	key( KEY_FWD, KEV_LONG );
+	press();
 	panel_step( stub_now );
 	CHECK( scan_msg_is( "scanning" ) && stub_ntx == n && !s_pe.srcCapDue );
 	accept_and_ready();
@@ -1994,7 +2046,7 @@ static void test_scan_status( void )
 	panel_init( stub_now );
 	pass();
 	CHECK( state_is( "waiting", "", "" ) && home_range( "no PPS", "" ) );
-	key( KEY_FWD, KEV_LONG );
+	press();
 	CHECK( scan_msg_is( "waiting" ) );
 	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
 	pass();
@@ -2007,106 +2059,313 @@ static void test_scan_status( void )
 	(void)take_text();
 }
 
-// Raw keys through keys_step() into the panel, one pass per ms.
-static uint8_t s_raw;
-static void run_keys( uint8_t raw, uint32_t ms )
+// The switch level and the counter (knob()) through keys_step() into the
+// panel, one pass per ms.
+static void run_keys( bool down, uint32_t ms )
 {
 	for ( uint32_t i = 0; i < ms; i++ )
 	{
 		key_ev_t ev;
 		step();
-		if ( keys_step( raw, stub_now, &ev ) )
+		if ( keys_step( down, s_count, stub_now, &ev ) )
 			panel_key( &ev, stub_now );
 		panel_step( stub_now );
 		stub_now++;
 	}
-	s_raw = raw;
 }
 
-// Model A through the real key layer (D32, D33): the opening hold gives no
-// step; the save waits for the keys.
+// Model A through the real key layer (D32, D33, D63): press to open, edit
+// and save; the 2 s save waits for the switch.
 static void test_keys_model_a( void )
 {
 	start_5v();
-	keys_init( 0, stub_now );
-	run_keys( KEYS_RAW_FWD, 100 ); // menu to "Set V/I" (fwd = next on home)
-	run_keys( 0, 100 );
+	keys_start();
+	knob( 1 );
+	run_keys( UP, 10 );
 	CHECK( menu_is( "Set V/I" ) );
 	int n = stub_ntx;
-	// Long fwd opens Set V/I (list mode); the repeat ticks of the same
-	// hold do nothing.
-	run_keys( KEYS_RAW_FWD, 1500 );
-	run_keys( 0, 100 );
+	// A press opens Set V/I at the release (list mode).
+	run_keys( DOWN, 100 );
+	CHECK( on_home() );
+	run_keys( UP, 100 );
 	CHECK( on_setvi() && sv_v( "5.00V", true, false ) );
-	// Hold fwd: edit; an opening hold of 3 s gives no step, and the save
-	// comes 2 s after the release, not at the release.
-	run_keys( KEYS_RAW_FWD, 3000 );
+	// The next press: edit mode.
+	run_keys( DOWN, 100 );
+	run_keys( UP, 30 );
 	CHECK( sv_v( "5.00V", true, true ) );
-	run_keys( 0, PANEL_SAVE_MS - 50 );
+	run_keys( UP, PANEL_SAVE_MS - 50 );
 	CHECK( sv_v( "5.00V", true, true ) ); // still in edit mode
-	// A new hold repeats: ticks at 520, 670, 820, 970 ms.
-	run_keys( KEYS_RAW_FWD, 1000 );
-	run_keys( 0, 50 );
+	// A fast turn: 4 clicks in one pass. It restarts the 2 s.
+	knob( 4 );
+	run_keys( UP, PANEL_SAVE_MS - 10 );
 	CHECK( sv_v( "5.40V", true, true ) && stub_ntx == n );
-	// A key held across the 2 s edge delays the save.
-	run_keys( 0, PANEL_SAVE_MS - 200 );
-	run_keys( KEYS_RAW_BACK, 400 ); // down over the edge, released before 500 ms
-	CHECK( sv_v( "5.40V", true, true ) );
-	run_keys( 0, 50 );
-	CHECK( sv_v( "5.30V", true, true ) ); // the short press stepped
-	// A press that starts 10 ms before the edge also delays it. The last
-	// event came 20 ms after the release (debounce), so 30 ms have passed.
-	run_keys( 0, PANEL_SAVE_MS - 30 - 10 );
-	run_keys( KEYS_RAW_BACK, 100 );
-	run_keys( 0, 50 );
-	CHECK( sv_v( "5.20V", true, true ) && stub_ntx == n );
-	run_keys( 0, PANEL_SAVE_MS + 10 );
-	CHECK( sv_v( "5.20V", true, false ) ); // saved, pointer on V
-	for ( int i = 0; i < 50 && stub_ntx == n; i++ )
-		run_keys( 0, 1 );
-	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 4, 5200, 1000 ) );
+	knob( -1 );
+	run_keys( UP, PANEL_SAVE_MS - 10 );
+	CHECK( sv_v( "5.30V", true, true ) && stub_ntx == n );
+	// A press that starts 10 ms before the edge holds the 2 s save; its
+	// release saves at once.
+	run_keys( DOWN, 400 );
+	CHECK( sv_v( "5.30V", true, true ) && stub_ntx == n && !s_pe.targetPending );
+	run_keys( UP, 30 );
+	CHECK( sv_v( "5.30V", true, false ) ); // saved, pointer on V
+	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 4, 5300, 1000 ) );
 	accept_and_ready();
-	// List mode: short back moves down (D49); hold back: home with no menu
-	// move.
-	run_keys( KEYS_RAW_BACK, 100 );
-	run_keys( 0, 100 );
+	run_keys( UP, PANEL_SAVE_MS + 500 ); // the 2 s timer does not send again
+	CHECK( stub_ntx == n + 1 && sv_v( "5.30V", true, false ) );
+	// With no press: the save 2 s after the last click.
+	run_keys( DOWN, 100 );
+	run_keys( UP, 100 );
+	knob( -1 );
+	run_keys( UP, PANEL_SAVE_MS );
+	CHECK( sv_v( "5.20V", true, true ) && stub_ntx == n + 1 );
+	run_keys( UP, 2 );
+	CHECK( sv_v( "5.20V", true, false ) );
+	CHECK( stub_ntx == n + 2 && last_tx()->obj[0] == pd_rdo_pps( 4, 5200, 1000 ) );
+	accept_and_ready();
+	// List mode: one click right moves down (D62); hold: home at 700 ms,
+	// not at the release, and the release does nothing.
+	knob( 1 );
+	run_keys( UP, 100 );
 	CHECK( sv_i( "1.00A", true, false ) );
-	run_keys( KEYS_RAW_BACK, 1500 );
-	run_keys( 0, 100 );
+	run_keys( DOWN, KEYS_LONG_MS );
+	CHECK( on_setvi() );
+	run_keys( DOWN, KEYS_DEBOUNCE_MS + 10 );
+	CHECK( on_home() );
+	run_keys( DOWN, 1000 );
+	run_keys( UP, 100 );
 	CHECK( on_home() && menu_is( "Set V/I" ) );
-	// Both keys on Set V/I do nothing.
-	run_keys( KEYS_RAW_FWD, 1500 );
-	run_keys( 0, 100 );
-	run_keys( KEYS_RAW_FWD | KEYS_RAW_BACK, 1500 );
-	run_keys( 0, 100 );
-	CHECK( on_setvi() && sv_v( "5.20V", true, false ) );
-	// Limits: hold fwd on the switch row toggles once.
-	run_keys( KEYS_RAW_BACK, 1500 );
-	run_keys( 0, 100 );
-	run_keys( KEYS_RAW_FWD, 100 );
-	run_keys( 0, 100 );
+	// Limits: a press on the switch row toggles once.
+	knob( 1 );
+	run_keys( UP, 100 );
 	CHECK( menu_is( "Limits" ) );
-	run_keys( KEYS_RAW_FWD, 1500 );
-	run_keys( 0, 100 );
+	run_keys( DOWN, 100 );
+	run_keys( UP, 100 );
 	CHECK( on_limits() && !s_pe.user.on );
-	run_keys( KEYS_RAW_FWD, 3000 );
-	run_keys( 0, 100 );
+	run_keys( DOWN, 600 );
+	run_keys( UP, 100 );
 	CHECK( s_pe.user.on && on_limits() );
+	(void)take_text();
+}
+
+// Edit end with a press (D63): one save at once, then none.
+static void test_press_save( void )
+{
+	g_own_9v();
+	open_setvi();
+	int n = stub_ntx;
+	press();
+	clicks( 3 );
+	press();
+	CHECK( sv_v( "9.30V", true, false ) && s_pe.targetPending && s_pe.target.mv == 9300 );
+	pass();
+	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 5, 9300, 1500 ) );
+	accept_and_ready();
+	run( 2 * PANEL_SAVE_MS );
+	CHECK( stub_ntx == n + 1 && s_pe.active.mv == 9300 );
+	// I: the pointer stays on I.
+	clicks( 1 );
+	press();
+	turn( -4 );
+	press();
+	CHECK( sv_i( "1.30A", true, false ) );
+	pass();
+	CHECK( stub_ntx == n + 2 && last_tx()->obj[0] == pd_rdo_pps( 5, 9300, 1300 ) );
+	accept_and_ready();
+	// The press moves the knob one click, 8 ms after the contact closes: the
+	// value that the user saw is saved, with no step in the list after it.
+	keys_start();
+	drive( DOWN, 100 );
+	drive( UP, 100 ); // edit I
+	knob( 2 );
+	drive( UP, 100 );
+	CHECK( sv_i( "1.40A", true, true ) );
+	drive( DOWN, 8 );
+	knob( 1 );
+	drive( DOWN, 100 );
+	CHECK( sv_i( "1.40A", true, true ) );
+	drive( UP, 300 ); // the knob rests in the new click
+	CHECK( sv_i( "1.40A", true, false ) && s_pe.active.ma == 1400 );
+	drive( DOWN, 100 );
+	drive( UP, 100 );
+	knob( -2 );
+	drive( UP, 100 );
+	drive( DOWN, 100 );
+	drive( UP, 300 );
+	CHECK( sv_i( "1.30A", true, false ) && s_pe.active.ma == 1300 );
+	n = stub_ntx - 2;
+	// No change, or back at the start value: nothing is sent.
+	press();
+	press();
+	press();
+	clicks( 2 );
+	turn( -2 );
+	press();
+	CHECK( sv_i( "1.30A", true, false ) );
+	run( 2 * PANEL_SAVE_MS );
+	CHECK( stub_ntx == n + 2 && !s_pe.targetPending );
+
+	// BUSY at the press: the saved value goes later, not the value of an
+	// edit that starts before that.
+	clicks( 1 ); // pointer on V
+	press();
+	clicks( 1 ); // 9.40 V
+	console_exec( "set 8 1.5" );
+	step();
+	CHECK( s_pe.state == PE_WAIT_ACCEPT );
+	n = stub_ntx;
+	press(); // the save: BUSY
+	press(); // a new edit
+	clicks( 5 );
+	pass();
+	CHECK( stub_ntx == n && sv_v( "9.90V", true, true ) );
+	accept_and_ready();
+	panel_step( stub_now );
+	CHECK( s_pe.target.mv == 9400 && sv_v( "9.90V", true, true ) );
+	step();
+	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 5, 9400, 1300 ) );
+	accept_and_ready();
+	hold(); // cancel the new edit
+	CHECK( sv_v( "9.40V", true, false ) );
+	run( 2 * PANEL_SAVE_MS );
+	CHECK( stub_ntx == n + 1 && s_pe.active.mv == 9400 );
+	(void)take_text();
+
+	// Limits: one save and one flash write.
+	start_5v();
+	fake_flash_reset();
+	settings_init( &fake_flash_port );
+	settings_t st;
+	settings_load( &st );
+	open_limits();
+	clicks( 2 ); // max V
+	press();
+	turn( -10 );
+	CHECK( s_pe.user.maxMv == LIM_V_HI );
+	press();
+	CHECK( s_pe.user.maxMv == LIM_V_HI - 1000u && settings_state() == SET_PENDING );
+	run( 300 );
+	CHECK( settings_state() == SET_SAVED && fake_programs == 1 );
+	run( PANEL_SAVE_MS + 300 );
+	CHECK( fake_programs == 1 );
+	settings_init( 0 );
+	(void)take_text();
+}
+
+// A hold in edit mode (D63): nothing is sent or saved, the old value shows,
+// back to the list (not home).
+static void test_edit_cancel( void )
+{
+	g_own_9v();
+	open_setvi();
+	int n = stub_ntx;
+	press();
+	turn( 5 );
+	CHECK( sv_v( "9.50V", true, true ) );
+	hold();
+	CHECK( on_setvi() && sv_v( "9.00V", true, false ) && sv_i( "1.50A", false, false ) );
+	run( 2 * PANEL_SAVE_MS );
+	CHECK( stub_ntx == n && !s_pe.targetPending && s_pe.active.mv == 9000 );
+	hold(); // the next hold: home
+	CHECK( on_home() && state_is( "PPS OK", "9.00V", "1.50A" ) );
+
+	// A voltage edit that cut the current (D3): both values come back.
+	shell_set( "set 5.9 3" );
+	open_setvi();
+	press();
+	clicks( 1 );
+	CHECK( sv_v( "6.00V", true, true ) && sv_i( "2.75A", false, true ) );
+	n = stub_ntx;
+	hold();
+	CHECK( sv_v( "5.90V", true, false ) && sv_i( "3.00A", false, false ) );
+	run( 3000 );
+	CHECK( stub_ntx == n );
+
+	// Through the key layer: the cancel comes at 700 ms, the rest of the
+	// hold and the release do nothing. The hold starts just before the 2 s.
+	keys_start();
+	uint32_t req = s_pe.c.requests - s_pe.c.keepAlive;
+	drive( DOWN, 100 );
+	drive( UP, 100 );
+	knob( -3 );
+	drive( UP, PANEL_SAVE_MS - 10 );
+	CHECK( sv_v( "5.60V", true, true ) );
+	drive( DOWN, KEYS_LONG_MS );
+	CHECK( sv_v( "5.60V", true, true ) );
+	drive( DOWN, KEYS_DEBOUNCE_MS + 10 );
+	CHECK( sv_v( "5.90V", true, false ) );
+	drive( DOWN, 1500 );
+	drive( UP, 3000 );
+	CHECK( on_setvi() && sv_v( "5.90V", true, false ) && s_pe.active.mv == 5900 && !s_pe.targetPending );
+	CHECK( s_pe.c.requests - s_pe.c.keepAlive == req && s_pe.c.hardResetTx == 0 );
+
+	// Cancel while the save of an earlier edit is BUSY: the earlier value
+	// shows and goes out, the cancelled one does not.
+	g_own_9v();
+	open_setvi();
+	press();
+	clicks( 2 ); // 9.20 V
+	console_exec( "set 8 1.5" );
+	step();
+	CHECK( s_pe.state == PE_WAIT_ACCEPT );
+	n = stub_ntx;
+	press(); // the save: BUSY
+	press();
+	turn( 5 );
+	CHECK( sv_v( "9.70V", true, true ) );
+	hold();
+	CHECK( sv_v( "9.20V", true, false ) && stub_ntx == n );
+	accept_and_ready();
+	panel_step( stub_now );
+	step();
+	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 5, 9200, 1500 ) );
+	accept_and_ready();
+	run( 3000 );
+	CHECK( stub_ntx == n + 1 && s_pe.active.mv == 9200 );
+	(void)take_text();
+
+	// Fixed 5 V stays fixed 5 V.
+	start_5v();
+	open_setvi();
+	n = stub_ntx;
+	press();
+	turn( 20 );
+	hold();
+	CHECK( sv_v( "5.00V", true, false ) );
+	run( 3000 );
+	CHECK( stub_ntx == n && s_pe.active.kind == CT_FIXED );
+
+	// Limits: the limits and the flash record stay.
+	fake_flash_reset();
+	settings_init( &fake_flash_port );
+	settings_t st;
+	settings_load( &st );
+	hold();
+	open_limits();
+	clicks( 2 ); // max V
+	press();
+	turn( -50 );
+	hold();
+	run( PANEL_SAVE_MS + 300 );
+	CHECK( on_limits() && s_pe.user.maxMv == LIM_V_HI && fake_programs == 0 && fake_erases == 0 );
+	char lo[VIEW_MAX + 1];
+	view_volts( LIM_V_LO, lo );
+	CHECK( limits_is( "off", lo, "21.00V", "5.00A", 2, false, "PPS 3.3-11.0V 3.00A" ) );
+	settings_init( 0 );
 	(void)take_text();
 }
 
 // ---------------------------------------------------------------- step 4d
 
 // Source for the 4d tests: answers Requests (Accept, PS_RDY) and
-// Get_PPS_Status (s_stMode); keys through the real key layer.
-static void drive( uint8_t raw, uint32_t ms )
+// Get_PPS_Status (s_stMode); switch and knob through the real key layer.
+static void drive( bool down, uint32_t ms )
 {
 	for ( uint32_t i = 0; i < ms; i++ )
 	{
 		int n = stub_ntx;
 		step();
 		key_ev_t ev;
-		if ( keys_step( raw, stub_now, &ev ) )
+		if ( keys_step( down, s_count, stub_now, &ev ) )
 			panel_key( &ev, stub_now );
 		panel_step( stub_now );
 		settings_step( stub_now );
@@ -2144,40 +2403,40 @@ static bool bottom_is( const char *t )
 	return said( box_eq( 0, 54, 128, 64 ), "bottom line", t, 0 );
 }
 
-// Hold fwd on slot k (1-10) of the Presets list from slot 1: the action
-// list, then hold fwd on Use.
+// Press on slot k (1-10) of the Presets list from slot 1: the action
+// list, then press on Use.
 static void use_slot( int k )
 {
 	open_item( "Presets" );
-	keys( KEY_BACK, KEV_SHORT, k - 1 );
-	key( KEY_FWD, KEV_LONG );
-	key( KEY_FWD, KEV_LONG );
+	clicks( k - 1 );
+	press();
+	press();
 }
 
 static void test_presets_panel( void )
 {
-	// D49 in the list: fwd on slot 1 goes to slot 10 (first slot 6).
+	// D62 in the list: left on slot 1 goes to slot 10 (first slot 6).
 	g_own_9v();
 	open_item( "Presets" );
 	CHECK( no_redraw() );
-	key( KEY_FWD, KEV_SHORT );
-	keys( KEY_FWD, KEV_SHORT, 2 );
+	clicks( -1 );
+	clicks( -2 );
 	CHECK( golden_eq( "presets-list-scrolled" ) );
-	keys( KEY_BACK, KEV_SHORT, 2 ); // slot 10
-	key( KEY_BACK, KEV_SHORT );     // slot 1 (wrap), first slot 1
-	keys( KEY_BACK, KEV_SHORT, 2 );
+	clicks( 2 ); // slot 10
+	clicks( 1 ); // slot 1 (wrap), first slot 1
+	clicks( 2 );
 	CHECK( golden_eq( PPS_V_FLOOR_MV == 4000u ? "presets-list-f4000" : "presets-list" ) );
-	// The action list: short moves between Use and Save (wrap), hold back:
-	// the list on the same slot.
-	key( KEY_FWD, KEV_LONG );
+	// The action list: a turn moves between Use and Save (wrap), hold: the
+	// list on the same slot.
+	press();
 	CHECK( golden_eq( "presets-actions" ) && no_redraw() );
-	key( KEY_FWD, KEV_SHORT );
+	clicks( -1 );
 	CHECK( golden_eq( "presets-actions-save" ) );
-	key( KEY_FWD, KEV_SHORT );
+	clicks( -1 );
 	CHECK( golden_eq( "presets-actions" ) );
-	key( KEY_BACK, KEV_LONG );
+	hold();
 	CHECK( golden_eq( PPS_V_FLOOR_MV == 4000u ? "presets-list-f4000" : "presets-list" ) );
-	key( KEY_BACK, KEV_LONG );
+	hold();
 	CHECK( on_home() && menu_is( "Presets" ) );
 
 	// Use on slot 2 (4.20 V 1.00 A): one Request, then home.
@@ -2193,30 +2452,30 @@ static void test_presets_panel( void )
 	// Save: the set point into an empty slot (6) and into an n/a slot (4);
 	// back to the list on the same slot.
 	open_item( "Presets" );
-	keys( KEY_BACK, KEV_SHORT, 5 );
-	key( KEY_FWD, KEV_LONG );
-	key( KEY_BACK, KEV_SHORT ); // Save
-	key( KEY_FWD, KEV_LONG );
+	clicks( 5 );
+	press();
+	clicks( 1 ); // Save
+	press();
 	CHECK( ctl_preset( 5 )->mv == 4200 && ctl_preset( 5 )->ma == 1000 );
-	key( KEY_FWD, KEV_LONG ); // the list is on slot 6 again: its action list
+	press(); // the list is on slot 6 again: its action list
 	CHECK( bottom_is( "now 4.20V 1.00A" ) );
-	key( KEY_BACK, KEV_LONG );
-	keys( KEY_FWD, KEV_SHORT, 2 ); // slot 4 (12.00 V, n/a)
-	key( KEY_FWD, KEV_LONG );
-	key( KEY_BACK, KEV_SHORT );
-	key( KEY_FWD, KEV_LONG );
+	hold();
+	clicks( -2 ); // slot 4 (12.00 V, n/a)
+	press();
+	clicks( 1 );
+	press();
 	CHECK( ctl_preset( 3 )->mv == 4200 && !ctl_preset_na( 3 ) );
-	key( KEY_BACK, KEV_LONG );
+	hold();
 	// At fixed 5 V: 5.00 V / 1.00 A.
 	shell_set( "5v" );
 	open_item( "Presets" );
-	keys( KEY_BACK, KEV_SHORT, 6 ); // slot 7
-	key( KEY_FWD, KEV_LONG );
+	clicks( 6 ); // slot 7
+	press();
 	CHECK( bottom_is( "now 5.00V 1.00A" ) );
-	key( KEY_BACK, KEV_SHORT );
-	key( KEY_FWD, KEV_LONG );
+	clicks( 1 );
+	press();
 	CHECK( ctl_preset( 6 )->mv == 5000 && ctl_preset( 6 )->ma == 1000 );
-	key( KEY_BACK, KEV_LONG );
+	hold();
 	CHECK( on_home() );
 
 	// BUSY: the Use waits on the action list, then goes; then home.
@@ -2234,8 +2493,8 @@ static void test_presets_panel( void )
 	accept_and_ready();
 	(void)take_text();
 
-	// Refusal texts: empty slot; the text ends after 3 s or at a key event;
-	// no REFUSED on home.
+	// Refusal texts: empty slot; the text ends after 3 s or at a turn or
+	// press; no REFUSED on home.
 	n = stub_ntx;
 	use_slot( 8 );
 	CHECK( bottom_is( "slot is empty" ) && stub_ntx == n );
@@ -2243,25 +2502,25 @@ static void test_presets_panel( void )
 	CHECK( bottom_is( "slot is empty" ) );
 	run( 1 );
 	CHECK( bottom_is( "now 4.20V 1.00A" ) );
-	key( KEY_FWD, KEV_LONG );
+	press();
 	CHECK( bottom_is( "slot is empty" ) );
-	// A key event only ends it (no action): the pointer stays on Use; a
-	// long back only ends it too.
-	key( KEY_BACK, KEV_SHORT );
+	// A click only ends it (no action): the pointer stays on Use; a hold
+	// only ends it too.
+	clicks( 1 );
 	CHECK( bottom_is( "now 4.20V 1.00A" ) && on_heading( "Preset 8" ) );
-	key( KEY_FWD, KEV_LONG ); // Use again
+	press(); // Use again
 	CHECK( bottom_is( "slot is empty" ) );
-	key( KEY_BACK, KEV_LONG );
+	hold();
 	CHECK( bottom_is( "now 4.20V 1.00A" ) && on_heading( "Preset 8" ) );
-	key( KEY_FWD, KEV_LONG );
+	press();
 	CHECK( bottom_is( "slot is empty" ) );
-	// Through the key layer: the long press that ends it opens nothing.
-	keys_init( 0, stub_now );
-	drive( KEYS_RAW_FWD, 1500 );
-	drive( 0, 100 );
+	// Through the key layer: the hold that ends it does nothing else.
+	keys_start();
+	drive( DOWN, 1500 );
+	drive( UP, 100 );
 	CHECK( bottom_is( "now 4.20V 1.00A" ) && on_heading( "Preset 8" ) );
-	key( KEY_BACK, KEV_LONG );
-	key( KEY_BACK, KEV_LONG );
+	hold();
+	hold();
 	CHECK( on_home() && state_is( "PPS OK", "4.20V", "1.00A" ) );
 	// Range (12.00 V), current (slot 9: 9.00 V 3.00 A, above 2.75 A),
 	// limits (golden), no PPS, rev 2.0, no caps.
@@ -2271,11 +2530,11 @@ static void test_presets_panel( void )
 	settings_save( &st );
 	use_slot( 4 );
 	CHECK( bottom_is( "charger cannot do it" ) );
-	keys( KEY_BACK, KEV_LONG, 3 ); // end the text, the list, home
+	holds( 3 ); // end the text, the list, home
 	use_slot( 9 );
 	CHECK( bottom_is( "charger cannot do it" ) && !s_pe.targetPending );
-	key( KEY_BACK, KEV_LONG );
-	key( KEY_BACK, KEV_LONG );
+	hold();
+	hold();
 	start_caps( BENCH_PDO, 3 );
 	use_slot( 3 );
 	CHECK( bottom_is( "charger has no PPS" ) );
@@ -2319,7 +2578,7 @@ static void test_readback_panel( void )
 	CHECK( view_check( CTL_RB_CHECKING, &ps, false, r ) == 1 && strcmp( r[0], "checking..." ) == 0 );
 	g_rbm_result( ST_894 );
 	CHECK( !s_pe.ppsStClSeen );
-	key( KEY_FWD, KEV_LONG );
+	press();
 	answer_check( ST_894CL );
 	CHECK( s_pe.ppsStClSeen );
 	CHECK( no_redraw() );
@@ -2330,26 +2589,26 @@ static void test_readback_panel( void )
 	settings_init( &fake_flash_port );
 	settings_t st;
 	settings_load( &st );
-	keys_init( 0, stub_now );
+	keys_start();
 	s_stMode = STM_DATA;
 	s_nChk = 0;
 	open_item( "Readback" );
-	key( KEY_FWD, KEV_LONG );
+	press();
 	CHECK( ctl_readback_show() && s_pe.ppsStDue );
-	drive( 0, 500 );
+	drive( UP, 500 );
 	CHECK( s_nChk == 1 && settings_state() == SET_SAVED );
 	settings_init( &fake_flash_port );
 	CHECK( settings_load( &st ) == SET_LOAD_OK && st.rbShow );
 	settings_init( 0 );
 	ctl_set_readback_show( true );
 	// No poll on other screens.
-	drive( 0, 3000 );
+	drive( UP, 3000 );
 	CHECK( s_nChk == 1 );
 	// Home: a check 1 s after the end of the last one; measured V and I
 	// with the M tag.
-	key( KEY_BACK, KEV_LONG );
+	hold();
 	s_nChk = 0;
-	drive( 0, 5500 );
+	drive( UP, 5500 );
 	CHECK( s_nChk == 6 ); // at once (the last end is old), then each 1002 ms
 	for ( int i = 1; i < s_nChk; i++ )
 		CHECK( s_chkMs[i] - s_chkMs[i - 1] >= 1001u && s_chkMs[i] - s_chkMs[i - 1] <= 1003u );
@@ -2359,7 +2618,7 @@ static void test_readback_panel( void )
 	bool open = false, kept = true;
 	for ( int i = 0; i < 3500; i++ )
 	{
-		drive( 0, 1 );
+		drive( UP, 1 );
 		if ( s_pe.state == PE_WAIT_PPS_ST )
 		{
 			open = true;
@@ -2371,55 +2630,55 @@ static void test_readback_panel( void )
 	CHECK( s_pe.c.hardResetTx == 0 && s_pe.c.softResetTx == 0 && s_pe.c.protocolErr == 0 );
 	// CL replaces M.
 	s_stMode = STM_CL;
-	drive( 0, 1100 );
+	drive( UP, 1100 );
 	CHECK( cl_tag() );
 	// Old data after a new contract: the set point.
 	s_stMode = STM_MUTE;
 	console_exec( "set 8 1.5" );
-	drive( 0, 30 );
+	drive( UP, 30 );
 	CHECK( s_pe.active.mv == 8000 && home_v( "8.00V" ) && home_i( "1.50A" ) );
 	CHECK( !m_tag() && !cl_tag() );
 	// 3 timeouts in a row: the poll stops.
 	s_nChk = 0;
-	drive( 0, 8000 );
+	drive( UP, 8000 );
 	CHECK( s_nChk == 3 );
 	// New capabilities: it starts again.
 	s_stMode = STM_DATA;
 	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
-	drive( 0, 2000 );
+	drive( UP, 2000 );
 	CHECK( s_nChk >= 4 && home_v( "8.94V" ) );
 	// Not supported: one check, then none.
 	s_stMode = STM_NOTSUP;
 	s_nChk = 0;
-	drive( 0, 5000 );
+	drive( UP, 5000 );
 	CHECK( s_nChk == 1 && home_v( "8.00V" ) );
 	// Check on the Readback screen starts it again; "on" again too.
 	s_stMode = STM_BENCH;
 	open_item( "Readback" );
-	key( KEY_BACK, KEV_SHORT );
-	key( KEY_FWD, KEV_LONG );
-	drive( 0, 100 );
+	clicks( 1 );
+	press();
+	drive( UP, 100 );
 	CHECK( s_nChk == 2 );
-	key( KEY_BACK, KEV_LONG );
-	drive( 0, 5000 ); // V and I both not given: the poll stops
+	hold();
+	drive( UP, 5000 ); // V and I both not given: the poll stops
 	CHECK( s_nChk == 2 && home_v( "8.00V" ) );
 	s_stMode = STM_VONLY;
 	open_item( "Readback" );
-	key( KEY_FWD, KEV_LONG ); // off
-	key( KEY_FWD, KEV_LONG ); // on: one check
-	key( KEY_BACK, KEV_LONG );
-	drive( 0, 2500 );
+	press(); // off
+	press(); // on: one check
+	hold();
+	drive( UP, 2500 );
 	CHECK( s_nChk >= 4 && home_v( "8.00V" ) && !m_tag() ); // V only: set point
 	s_stMode = STM_IONLY;
-	drive( 0, 2500 );
+	drive( UP, 2500 );
 	CHECK( home_v( "8.00V" ) && home_i( "1.50A" ) && !m_tag() );
 	// "Show on home" off: no poll, the set point.
 	s_stMode = STM_DATA;
-	drive( 0, 1100 );
+	drive( UP, 1100 );
 	CHECK( home_v( "8.94V" ) );
 	ctl_set_readback_show( false );
 	s_nChk = 0;
-	drive( 0, 3000 );
+	drive( UP, 3000 );
 	CHECK( s_nChk == 0 && home_v( "8.00V" ) );
 	(void)take_text();
 }
@@ -2428,38 +2687,38 @@ static void test_readback_panel( void )
 static void test_dim( void )
 {
 	start_5v();
-	keys_init( 0, stub_now );
+	keys_start();
 	uint32_t t0 = stub_now; // the last activity (panel_init)
-	drive( 0, PANEL_DIM_MS ); // passes to t0 + 59999 ms
+	drive( UP, PANEL_DIM_MS ); // passes to t0 + 59999 ms
 	CHECK( !panel_dim() && stub_now == t0 + PANEL_DIM_MS );
-	drive( 0, 1 ); // t0 + 60000 ms
+	drive( UP, 1 ); // t0 + 60000 ms
 	CHECK( panel_dim() );
-	// The first press only wakes: a hold of 1 s on home opens nothing.
-	drive( KEYS_RAW_FWD, 1000 );
-	drive( 0, 100 );
+	// The first press only wakes: it opens nothing.
+	drive( DOWN, 100 );
+	drive( UP, 100 );
 	CHECK( !panel_dim() && on_home() && menu_is( "Scan charger" ) );
-	drive( KEYS_RAW_FWD, 100 ); // the next press acts
-	drive( 0, 100 );
+	knob( 1 ); // the next turn acts
+	drive( UP, 100 );
 	CHECK( menu_is( "Set V/I" ) );
-	// A held key holds it off (hold back on home does nothing).
-	drive( KEYS_RAW_BACK, PANEL_DIM_MS + 5000 );
+	// A held switch holds it off (a hold on home does nothing).
+	drive( DOWN, PANEL_DIM_MS + 5000 );
 	CHECK( !panel_dim() && on_home() && menu_is( "Set V/I" ) );
-	drive( 0, PANEL_DIM_MS - 100 );
+	drive( UP, PANEL_DIM_MS - 100 );
 	CHECK( !panel_dim() );
-	drive( 0, 200 );
+	drive( UP, 200 );
 	CHECK( panel_dim() );
-	// A short press while dimmed: no menu move.
-	drive( KEYS_RAW_BACK, 100 );
-	drive( 0, 100 );
-	CHECK( !panel_dim() && menu_is( "Set V/I" ) );
+	// A short press while dimmed opens nothing.
+	drive( DOWN, 100 );
+	drive( UP, 100 );
+	CHECK( !panel_dim() && on_home() && menu_is( "Set V/I" ) );
 	// A Hard Reset wakes it.
-	drive( 0, PANEL_DIM_MS );
+	drive( UP, PANEL_DIM_MS );
 	CHECK( panel_dim() );
 	stub_hardResets = 1;
-	drive( 0, 1 );
+	drive( UP, 1 );
 	CHECK( !panel_dim() );
 	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
-	drive( 0, PANEL_DIM_MS + 100 );
+	drive( UP, PANEL_DIM_MS + 100 );
 	CHECK( panel_dim() && s_pe.active.kind == CT_FIXED );
 	// A Reject of a shell set point wakes it.
 	console_exec( "set 9 1.5" );
@@ -2474,10 +2733,10 @@ static void test_dim( void )
 	// REFUSED on home after a BUSY retry wakes it: a Set V/I save waits
 	// (BUSY) while the display dims; then the user limits refuse it.
 	start_5v();
-	keys_init( 0, stub_now );
+	keys_start();
 	open_setvi();
-	key( KEY_FWD, KEV_LONG );
-	key( KEY_FWD, KEV_SHORT ); // 5.10 V
+	press();
+	clicks( 1 ); // 5.10 V
 	console_exec( "set 9 1.5" );
 	step();
 	CHECK( s_pe.state == PE_WAIT_ACCEPT );
@@ -2496,7 +2755,7 @@ static void test_dim( void )
 	panel_step( stub_now );
 	panel_step( stub_now );
 	CHECK( !panel_dim() );
-	key( KEY_BACK, KEV_LONG );
+	hold();
 	CHECK( on_home() && state_is( "REFUSED", "9.00V", "1.50A" ) );
 	(void)take_text();
 }
@@ -2506,63 +2765,63 @@ static void test_row_hide( void )
 {
 	// At boot the row shows, then hides after 5 s: full home.
 	start_5v();
-	keys_init( 0, stub_now );
-	drive( 0, PANEL_ROW_MS ); // passes to t0 + 4999 ms
+	keys_start();
+	drive( UP, PANEL_ROW_MS ); // passes to t0 + 4999 ms
 	CHECK( !is_full() && menu_is( "Scan charger" ) );
-	drive( 0, 1 );
+	drive( UP, 1 );
 	CHECK( is_full() && golden_eq( PPS_V_FLOOR_MV == 4000u ? "home-full-5v-fixed" : "home-full-5v-fixed-f0" ) );
 	CHECK( no_redraw() );
-	// The first press only shows the row: a hold of 1 s opens nothing.
-	drive( KEYS_RAW_FWD, 1000 );
-	drive( 0, 100 );
+	// The first press only shows the row: it opens nothing.
+	drive( DOWN, 100 );
+	drive( UP, 100 );
 	CHECK( !is_full() && on_home() && menu_is( "Scan charger" ) );
-	drive( KEYS_RAW_FWD, 100 ); // the next press acts
-	drive( 0, 100 );
+	knob( 1 ); // the next turn acts
+	drive( UP, 100 );
 	CHECK( menu_is( "Set V/I" ) );
-	// A short press while hidden: no menu move; the 5 s start again.
-	drive( 0, PANEL_ROW_MS );
+	// A short press while hidden opens nothing; the 5 s start again.
+	drive( UP, PANEL_ROW_MS );
 	CHECK( is_full() );
-	drive( KEYS_RAW_FWD, 100 );
-	drive( 0, PANEL_ROW_MS - 200 );
-	CHECK( !is_full() && menu_is( "Set V/I" ) );
-	drive( 0, 300 ); // 5 s after the release (and the 20 ms debounce)
+	drive( DOWN, 100 );
+	drive( UP, PANEL_ROW_MS - 200 );
+	CHECK( !is_full() && on_home() && menu_is( "Set V/I" ) );
+	drive( UP, 300 ); // 5 s after the release (and the 20 ms debounce)
 	CHECK( is_full() );
 	// Another screen: no hide there; back home: the row shows for 5 s.
-	drive( KEYS_RAW_FWD, 100 );
-	drive( 0, 100 );
-	drive( KEYS_RAW_FWD, 1000 ); // open Set V/I
-	drive( 0, 2 * PANEL_ROW_MS );
+	drive( DOWN, 100 );
+	drive( UP, 100 );
+	drive( DOWN, 100 ); // open Set V/I
+	drive( UP, 2 * PANEL_ROW_MS );
 	CHECK( on_setvi() );
-	drive( KEYS_RAW_BACK, 1000 ); // home
-	drive( 0, PANEL_ROW_MS - 100 );
+	drive( DOWN, 1000 ); // home
+	drive( UP, PANEL_ROW_MS - 100 );
 	CHECK( on_home() && !is_full() && menu_is( "Set V/I" ) );
-	drive( 0, 200 );
+	drive( UP, 200 );
 	CHECK( is_full() );
 	// Dimmed and hidden: one press wakes and shows the row.
-	drive( 0, PANEL_DIM_MS );
+	drive( UP, PANEL_DIM_MS );
 	CHECK( panel_dim() && is_full() );
-	drive( KEYS_RAW_BACK, 100 );
-	drive( 0, 100 );
-	CHECK( !panel_dim() && !is_full() && menu_is( "Set V/I" ) );
+	drive( DOWN, 100 );
+	drive( UP, 100 );
+	CHECK( !panel_dim() && !is_full() && on_home() && menu_is( "Set V/I" ) );
 	// A wake event (Hard Reset) does not show the row.
-	drive( 0, PANEL_DIM_MS );
+	drive( UP, PANEL_DIM_MS );
 	CHECK( panel_dim() && is_full() );
 	stub_hardResets = 1;
-	drive( 0, 1 );
+	drive( UP, 1 );
 	CHECK( !panel_dim() && is_full() );
 	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
-	drive( 0, 100 );
+	drive( UP, 100 );
 	(void)take_text();
 
 	// Use of a preset goes home with the row shown.
 	g_own_9v();
-	keys_init( 0, stub_now );
+	keys_start();
 	open_item( "Presets" );
-	keys( KEY_BACK, KEV_SHORT, 1 );
-	key( KEY_FWD, KEV_LONG );
-	key( KEY_FWD, KEV_LONG );
+	clicks( 1 );
+	press();
+	press();
 	CHECK( on_home() && !is_full() );
-	drive( 0, PANEL_ROW_MS + 1 );
+	drive( UP, PANEL_ROW_MS + 1 );
 	CHECK( is_full() && s_pe.active.mv == 4200 );
 	(void)take_text();
 }
@@ -2570,55 +2829,79 @@ static void test_row_hide( void )
 // Review fixes of step 4d (panel).
 static void test_review_4d_panel( void )
 {
-	// 1. A refusal text stays while the key that gave it is still held
-	// (the repeat ticks after the long press are not new key events).
+	// 1. A refusal text stays after the release of the press that gave it,
+	// for 3 s.
 	g_own_9v();
-	keys_init( 0, stub_now );
+	keys_start();
 	open_item( "Presets" );
-	keys( KEY_BACK, KEV_SHORT, 3 ); // slot 4 (12.00 V)
-	key( KEY_FWD, KEV_LONG );       // its action list
-	drive( KEYS_RAW_FWD, 2000 );    // hold on Use: refused at 700 ms
-	CHECK( bottom_is( "charger cannot do it" ) );
-	drive( 0, 100 );
-	CHECK( bottom_is( "charger cannot do it" ) );
-	drive( 0, 1500 );               // 2900 ms after the refusal
-	CHECK( bottom_is( "charger cannot do it" ) );
-	drive( 0, 200 );
+	clicks( 3 ); // slot 4 (12.00 V)
+	press();     // its action list
+	drive( DOWN, 600 ); // press on Use: refused at the release
 	CHECK( bottom_is( "now 9.00V 1.50A" ) );
-	// The next new key event ends it and does nothing else.
-	drive( KEYS_RAW_FWD, 1000 );
-	drive( 0, 100 );
+	drive( UP, 100 );
 	CHECK( bottom_is( "charger cannot do it" ) );
-	drive( KEYS_RAW_BACK, 100 );
-	drive( 0, 100 );
+	drive( UP, 2800 ); // about 2880 ms after the refusal
+	CHECK( bottom_is( "charger cannot do it" ) );
+	drive( UP, 200 );
+	CHECK( bottom_is( "now 9.00V 1.50A" ) );
+	// The next press ends it and does nothing else (no new Use).
+	drive( DOWN, 100 );
+	drive( UP, 100 );
+	CHECK( bottom_is( "charger cannot do it" ) );
+	drive( DOWN, 100 );
+	drive( UP, 100 );
 	CHECK( bottom_is( "now 9.00V 1.50A" ) && on_heading( "Preset 4" ) );
-	drive( KEYS_RAW_FWD, 1000 ); // Use again: the pointer stayed on Use
-	drive( 0, 100 );
+	drive( DOWN, 100 ); // Use again: the pointer stayed on Use
+	drive( UP, 100 );
 	CHECK( bottom_is( "charger cannot do it" ) );
+	// A hold ends it: not back to the list, also not at the release.
+	drive( DOWN, 1500 );
+	drive( UP, 100 );
+	CHECK( bottom_is( "now 9.00V 1.50A" ) && on_heading( "Preset 4" ) );
+	// A turn ends it (D64): the rest of that turn moves nothing.
+	drive( DOWN, 100 );
+	drive( UP, 100 );
+	CHECK( bottom_is( "charger cannot do it" ) );
+	for ( int i = 0; i < 5; i++ )
+	{
+		knob( 1 );
+		drive( UP, 100 );
+	}
+	CHECK( bottom_is( "now 9.00V 1.50A" ) && on_heading( "Preset 4" ) );
+	drive( DOWN, 100 ); // the pointer stayed on Use
+	drive( UP, 100 );
+	CHECK( bottom_is( "charger cannot do it" ) );
+	drive( UP, 3000 );
+	knob( 1 ); // a new turn: Save
+	drive( UP, 10 );
+	CHECK( bottom_is( "now 9.00V 1.50A" ) );
+	drive( DOWN, 100 );
+	drive( UP, 100 );
+	CHECK( ctl_preset( 3 )->mv == 9000 );
 	(void)take_text();
 
 	// 2. A shell "readback check" or "readback on" starts a stopped home
 	// poll again, as the panel Check does (D56, D59).
 	g_own_9v();
-	keys_init( 0, stub_now );
+	keys_start();
 	s_stMode = STM_NOTSUP;
 	console_exec( "readback on" );
 	s_nChk = 0;
-	drive( 0, 5000 );
+	drive( UP, 5000 );
 	CHECK( s_nChk == 1 ); // not supported: the poll stops
 	s_stMode = STM_DATA;
 	console_exec( "readback check" );
-	drive( 0, 3500 );
+	drive( UP, 3500 );
 	CHECK( s_nChk >= 4 );
 	s_stMode = STM_NOTSUP;
-	drive( 0, 3000 );
+	drive( UP, 3000 );
 	int n = s_nChk;
-	drive( 0, 3000 );
+	drive( UP, 3000 );
 	CHECK( s_nChk == n ); // stopped again
 	s_stMode = STM_DATA;
 	console_exec( "readback off" );
 	console_exec( "readback on" );
-	drive( 0, 3500 );
+	drive( UP, 3500 );
 	CHECK( s_nChk >= n + 3 );
 	ctl_set_readback_show( false );
 	(void)take_text();
@@ -2632,6 +2915,110 @@ static void test_review_4d_panel( void )
 	pass();
 	CHECK( home_v( "65.53V" ) );
 	ctl_set_readback_show( false );
+	(void)take_text();
+}
+
+// The first turn or press on a dimmed display or with the home row hidden
+// only wakes or shows the row, and the rest of that gesture does nothing
+// (D57, D58, D64).
+static void test_wake( void )
+{
+	// Hidden row, not dimmed: a turn shows the row. Its other clicks are
+	// dropped until a gap of 250 ms.
+	start_5v();
+	hide();
+	CHECK( is_full() && !panel_dim() );
+	knob( 3 );
+	drive( UP, 1 );
+	CHECK( !is_full() && menu_is( "Scan charger" ) );
+	for ( int i = 0; i < 10; i++ )
+	{
+		drive( UP, PANEL_TURN_GAP_MS - 2 );
+		knob( 1 );
+		drive( UP, 1 ); // 249 ms after the last click
+		CHECK( menu_is( "Scan charger" ) );
+	}
+	drive( UP, PANEL_TURN_GAP_MS - 1 );
+	CHECK( menu_is( "Scan charger" ) );
+	knob( 1 );
+	drive( UP, 1 ); // 250 ms: a new turn
+	CHECK( menu_is( "Set V/I" ) );
+	knob( 1 );
+	drive( UP, 1 ); // its next click has no wait
+	CHECK( menu_is( "Limits" ) );
+	// A press in the 250 ms after such a turn is a new gesture: it acts.
+	drive( UP, PANEL_ROW_MS + 1 );
+	CHECK( is_full() );
+	knob( -1 );
+	drive( UP, 10 );
+	CHECK( menu_is( "Limits" ) );
+	drive( DOWN, 60 );
+	drive( UP, 40 );
+	CHECK( on_limits() );
+	// The press ended the dropped turn: a click now acts, also within the
+	// 250 ms.
+	char lo[VIEW_MAX + 1];
+	view_volts( LIM_V_LO, lo );
+	knob( 1 );
+	drive( UP, 10 );
+	CHECK( limits_is( "off", lo, "21.00V", "5.00A", 1, false, "PPS 3.3-11.0V 3.00A" ) );
+	knob( -1 );
+	drive( UP, 10 );
+
+	// Dimmed on a list (no menu row): a turn only wakes.
+	drive( UP, PANEL_DIM_MS + 1 );
+	CHECK( panel_dim() && on_limits() );
+	int n = stub_ntx;
+	for ( int i = 0; i < 5; i++ )
+	{
+		knob( 1 );
+		drive( UP, 100 );
+		CHECK( !panel_dim() );
+	}
+	CHECK( limits_is( "off", lo, "21.00V", "5.00A", 0, false, "PPS 3.3-11.0V 3.00A" ) );
+	drive( UP, 1000 ); // no later event
+	CHECK( limits_is( "off", lo, "21.00V", "5.00A", 0, false, "PPS 3.3-11.0V 3.00A" ) );
+	knob( 1 );
+	drive( UP, 10 );
+	CHECK( limits_is( "off", lo, "21.00V", "5.00A", 1, false, "PPS 3.3-11.0V 3.00A" ) );
+
+	// Dimmed on a list: a press only wakes (no edit). Turns while it is
+	// down do nothing. A turn right after the release acts.
+	drive( UP, PANEL_DIM_MS + 1 );
+	CHECK( panel_dim() );
+	drive( DOWN, KEYS_SAMPLE_MS );
+	CHECK( !panel_dim() ); // at the press, not at the release
+	knob( 1 );
+	drive( DOWN, 100 );
+	drive( UP, 30 );
+	CHECK( limits_is( "off", lo, "21.00V", "5.00A", 1, false, "PPS 3.3-11.0V 3.00A" ) );
+	knob( 1 );
+	drive( UP, 10 );
+	CHECK( limits_is( "off", lo, "21.00V", "5.00A", 2, false, "PPS 3.3-11.0V 3.00A" ) );
+	// A hold only wakes too (not home), also at its release.
+	drive( UP, PANEL_DIM_MS + 1 );
+	CHECK( panel_dim() );
+	drive( DOWN, 1500 );
+	drive( UP, 100 );
+	CHECK( !panel_dim() && on_limits() );
+	// A bounce of the contact at the start of the wake press is not a
+	// release: the press still does nothing.
+	drive( UP, PANEL_DIM_MS + 1 );
+	CHECK( panel_dim() );
+	drive( DOWN, 6 );
+	drive( UP, 6 );
+	drive( DOWN, 100 );
+	drive( UP, 100 );
+	CHECK( !panel_dim() && limits_is( "off", lo, "21.00V", "5.00A", 2, false, "PPS 3.3-11.0V 3.00A" ) );
+	CHECK( stub_ntx == n );
+
+	// Dimmed and hidden: one turn wakes and shows the row, no menu move.
+	drive( DOWN, 1000 );
+	drive( UP, PANEL_DIM_MS + 100 );
+	CHECK( on_home() && panel_dim() && is_full() );
+	knob( -2 );
+	drive( UP, 100 );
+	CHECK( !panel_dim() && !is_full() && menu_is( "Limits" ) );
 	(void)take_text();
 }
 
@@ -2652,10 +3039,13 @@ int main( void )
 	test_scan_rescan();
 	test_review_panel();
 	test_keys_model_a();
+	test_press_save();
+	test_edit_cancel();
 	test_presets_panel();
 	test_readback_panel();
 	test_dim();
 	test_row_hide();
+	test_wake();
 	test_review_4d_panel();
 	return test_summary();
 }

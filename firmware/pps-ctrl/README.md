@@ -2,7 +2,8 @@
 
 USB PD PPS sink firmware for the WeAct CH32X035F8U6 board. The board asks
 the charger for a PPS voltage and current limit. You control it from the
-WCH-LinkE debug terminal or from the control panel (display and 2 buttons).
+WCH-LinkE debug terminal or from the control panel (display and a rotary
+encoder with a push switch).
 
 Contract: `notes/pps-control/requirements.md`. Design notes:
 `notes/pps-control/impl-notes.md`.
@@ -15,7 +16,7 @@ Contract: `notes/pps-control/requirements.md`. Design notes:
 - In PPS mode, the board sends the same Request each 5 s (keep-alive).
 - After a Hard Reset or a restart, the output goes back to 5 V.
 - The control panel shows the set point, the contract and the charger
-  range, and sets V and I with the buttons (see "Control panel").
+  range, and sets V and I with the encoder (see "Control panel").
 
 ## Build
 
@@ -39,7 +40,10 @@ make test     # host tests, no board
 
 `make test` builds one host binary per layer (`test/test_host_lib`,
 `test_host_pd_msg`, `test_host_pps_limits`, `test_host_cmd`,
-`test_host_sink`). Each binary links only the sources of its layers.
+`test_host_sink`, `test_host_keys`, `test_host_panel`,
+`test_host_settings`). Each binary links only the sources of its layers.
+Some run a second time with other build values (voltage floor 4000 mV;
+other counts per click of the encoder).
 
 ## Folders
 
@@ -49,8 +53,8 @@ make test     # host tests, no board
 | `funconfig.h` | ch32fun options. It must stay in this folder. | - |
 | `src/lib/` | Small helpers: CRC-32, text output ring, text port types, framebuffer (`gfx`) and 5x7 font. | C headers only (`out.c` also `ch32fun.h`) |
 | `src/pd/` | USB PD logic: messages, set-point limits, PHY port (`pd_phy.h`), sink policy engine. No hardware access. | `lib/`, `pd/` |
-| `src/app/` | User control: command parser, control API (`ctl`), caps and status text (`report`), console, key events (`keys`), panel screens (`panel`, `view`). No hardware access. | `lib/`, `pd/`, `app/` |
-| `src/board/` | Hardware access: reset flags and service mode, USBPD PHY and interrupt, SDI terminal link, UART, bit-bang I2C, SSD1306 display, buttons, flash pages. | `lib/`, `pd/`, `board/`, `ch32fun.h` |
+| `src/app/` | User control: command parser, control API (`ctl`), caps and status text (`report`), console, encoder events (`keys`), panel screens (`panel`, `view`). No hardware access. | `lib/`, `pd/`, `app/` |
+| `src/board/` | Hardware access: reset flags and service mode, USBPD PHY and interrupt, SDI terminal link, UART, bit-bang I2C, SSD1306 display, rotary encoder (TIM2), flash pages. | `lib/`, `pd/`, `board/`, `ch32fun.h` |
 | `test/` | Host tests, test helpers and the PHY stub (`test/fakes/`). | `lib/`, `pd/`, `app/`, `test/` |
 
 Includes use the layer prefix, for example `#include "pd/pd_msg.h"`.
@@ -75,8 +79,8 @@ the USB-C charger only.
 
 ## Control panel
 
-Parts: an SSD1306 128x64 OLED module on I2C (address 0x3C or 0x3D) and 2
-push buttons to GND.
+Parts: an SSD1306 128x64 OLED module on I2C (address 0x3C or 0x3D) and a
+rotary encoder with a push switch.
 
 | Part | Board pin |
 |---|---|
@@ -84,35 +88,41 @@ push buttons to GND.
 | OLED SCL | PB3 (P2-9) |
 | OLED VCC | 3V3 |
 | OLED GND | GND |
-| Button fwd/top | PA5 to GND |
-| Button back/down | PA0 to GND |
+| Encoder A | PA0 |
+| Encoder B | PA1 |
+| Encoder switch | PA5 to GND |
+| Encoder common | GND |
 
 The OLED module must have its own pull-ups on SDA and SCL (to 3.3 V). The
-firmware never drives these lines high. The buttons use the internal
-pull-ups. With no display, the firmware works as before and looks for the
-display again each 2 s.
+firmware never drives these lines high. The encoder uses the internal
+pull-ups on A, B and the switch; TIM2 counts A and B. If the encoder module
+has its own pull-ups, connect them to 3.3 V, not to 5 V (the pin limit is
+VDD + 0.3 V). With no display, the firmware works as before and looks for
+the display again each 2 s.
 
-Keys (a long press is 0.7 s):
-- Home: short fwd = next menu item, short back = previous item (Scan
-  charger, Set V/I, Limits, Presets, Readback); both wrap. Long fwd = open
+Encoder (a hold is 0.7 s and acts at 0.7 s, not at the release):
+- Home: one click right = next menu item, left = previous item (Scan
+  charger, Set V/I, Limits, Presets, Readback); both wrap. Press = open
   the item.
 - Lists (Set V/I, Limits, the scan list, Presets, the preset actions,
-  Readback): short fwd = the pointer up (previous row), short back = the
-  pointer down (next row); the pointer wraps at the ends. Long back =
-  home (from the preset actions: back to the Presets list).
-- Set V/I and Limits: long fwd on a value = edit it (the value shows in
-  a white box). In edit mode, short press = 100 mV or 50 mA up (fwd) or
-  down (back); hold = repeat, faster after 2 s. 2 s after the last key
-  the value is saved and the pointer comes back. A Set V/I value that
-  ends at its start value sends nothing.
-- Limits: long fwd on the first row switches the limits on or off at
+  Readback): right = the pointer down (next row), left = the pointer up
+  (previous row); the pointer wraps at the ends. Hold = home (from the
+  preset actions: back to the Presets list).
+- Set V/I and Limits: press on a value = edit it (the value shows in a
+  white box). In edit mode, one click = 100 mV or 50 mA up (right) or down
+  (left), with no acceleration. Press = save at once. With no press, the
+  value is saved 2 s after the last click. Hold = cancel: nothing is sent
+  or saved and the old value shows again. A Set V/I value that ends at its
+  start value sends nothing.
+- A turn while the knob is pressed does nothing.
+- Limits: a press on the first row switches the limits on or off at
   once. The rows min V, max V and max I set the user limits (100 mV and
   50 mA steps; min V is not above max V). The bottom line shows the
   charger range with no floor and no limits.
 - Scan charger: asks the charger for its PDOs and shows them.
 - Presets: 10 slots (defaults: 3.30 V, 4.20 V, 5.00 V and 12.00 V at
   1.00 A; slots 5-10 empty). `n/a` marks a slot that the charger or the
-  user limits do not allow now. Long fwd on a slot opens its actions:
+  user limits do not allow now. A press on a slot opens its actions:
   `Use` requests the slot (the same checks as `set`; no silent change of
   the values), then home shows the contract; a refusal shows in the bottom
   line for 3 s. `Save` stores the present set point in the slot (at fixed
@@ -124,12 +134,14 @@ Keys (a long press is 0.7 s):
   (`CL` when the charger is in current limit) if the charger gives both.
   Else home shows the set point. A charger that does not give the values
   is asked only once.
-- Full-screen home: 5 s after the last key on home (or after the entry
-  to home) the menu row hides and home uses the whole screen with taller
-  digits. The first press while the row is hidden only shows it.
-- Dim: after 60 s with no key activity the display dims. The first press
-  while dimmed only wakes it. A Hard Reset, a Reject from the charger and
-  `REFUSED` on home wake it too.
+- Full-screen home: 5 s after the last turn or press on home (or after the
+  entry to home) the menu row hides and home uses the whole screen with
+  taller digits. The first turn or press while the row is hidden only shows
+  it.
+- Dim: after 60 s with no turn or press the display dims. The first turn or
+  press while dimmed only wakes it. (The rest of that turn does nothing: a
+  new turn starts after 0.25 s with no click.) A Hard Reset, a Reject from
+  the charger and `REFUSED` on home wake it too.
 
 User limits: when they are on, the board never requests a PPS set point
 outside them (from the panel, the terminal or after new charger
@@ -151,7 +163,7 @@ A set point from the terminal (`set`, `5v`) also shows on the display.
 
 The debug header P3 has two uses. The firmware chooses one at each reset:
 
-- Normal mode (PA0 not held): the firmware turns SDI off and uses the
+- Normal mode (knob not pressed): the firmware turns SDI off and uses the
   header as a UART (USART3, 115200 8N1): TX = PC18 (P3-4), RX = PC19
   (P3-3), GND = P3-2. Connect a 3.3 V USB-TTL adapter: adapter TX to P3-3,
   adapter RX to P3-4, GND to P3-2, no 3V3 wire. The shell runs there,
@@ -162,11 +174,11 @@ The debug header P3 has two uses. The firmware chooses one at each reset:
   Shell rule: send one command line at a time and wait for its reply
   before the next line. While a line waits to run, the board drops new
   input; a long reply can fill the 2 KB text buffer.
-- Service mode: hold the back/down button (PA0) while the board starts.
-  SDI stays on for that boot: WCH-LinkE flashing, debugging and the SDI
-  terminal as before.
+- Service mode: press the knob (PA5) while the board starts. SDI stays on
+  for that boot: WCH-LinkE flashing, debugging and the SDI terminal as
+  before.
 
-These restart the chip, so hold PA0 for them when SDI must stay on:
+These restart the chip, so press the knob for them when SDI must stay on:
 `make flash` (`-b`), `make terminal` (`-T`), and a Hard Reset that takes
 VBUS away. `make attach` (`-kT`) does not restart the chip.
 
@@ -188,6 +200,38 @@ run `make flash-usb` within about 9 s.
 after the write. During the write the chip is halted and sends no
 keep-alive. A charger in PPS mode then sends a Hard Reset, and VBUS goes to
 0 V and back to 5 V.
+
+## Measure the encoder
+
+The encoder of this board gives 2 counts per click, right counts up, and it
+rests where A equals B (measured 2026-12-16). For another encoder type,
+measure again. The values are two definitions in `src/app/keys.h`:
+`KEYS_KNOB_COUNTS` and `KEYS_KNOB_DIR`.
+
+`make probe` builds `probe.bin`: the same firmware with SDI always on and
+these extra lines on the SDI terminal. `main.bin` never has this code.
+
+```
+KNOB boot PA5=not pressed (normal image: SDI off) reset=0x08000000
+KNOB t=5210 raw=2 total=2 step=2 clicks=1 sw=up
+KNOB t=6032 press
+KNOB t=8120 hold
+```
+
+`raw` is the TIM2 counter (`raw` modulo 4 is the phase of A and B, see
+`src/board/encoder.h`), `total` the counts since the start, `step` the
+counts since the last line, `clicks` the clicks that the firmware found
+(right is positive), `sw` the switch level and `t` the time in ms. The
+`boot` line shows how the firmware read the switch at this reset (service
+mode), with the same code as the normal image. A line comes when the knob
+has been still for 0.1 s.
+
+1. Press the knob, start the board with it pressed (service mode), and
+   release it when the screen shows.
+2. `make flash-probe`, then `make attach`.
+3. Turn right 10 clicks, slowly. `total` changes by 10 times the counts per
+   click. If it goes down, set `KEYS_KNOB_DIR` to -1.
+4. Set `KEYS_KNOB_COUNTS`, run `make test`, build and flash `main.bin`.
 
 ## Terminal
 

@@ -17,18 +17,19 @@
 // Steps of Set V/I and Limits, and the save time (control panel D33).
 #define PANEL_STEP_MV 100u
 #define PANEL_STEP_MA 50u
-#define PANEL_SAVE_MS 2000u // an edit is saved this long after the last key event
+#define PANEL_SAVE_MS 2000u // an edit is saved this long after the last turn
 #define PANEL_RESCAN_MS 3000u // Scan charger: scan again this long after an answer
 #define PANEL_DIM_MS 60000u   // dim after this long with no key activity (D57)
 #define PANEL_ROW_MS 5000u    // home: the menu row hides after this long (D58)
+#define PANEL_TURN_GAP_MS 250u // a dropped turn ends after this long with no click (D64)
 
 // Call after ctl_init().
 void panel_init( uint32_t now );
 
-// One key event (keys_step()).
+// One event of the encoder (keys_step()).
 void panel_key( const key_ev_t *ev, uint32_t now );
 
-// 1 s commit, scan result, then draw the screen. The screen is drawn
+// Edit save, scan result, then draw the screen. The screen is drawn
 // again only when its model changes; only changed chunks get dirty.
 void panel_step( uint32_t now );
 

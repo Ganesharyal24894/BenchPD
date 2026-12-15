@@ -1,5 +1,5 @@
-Golden frames of the control panel (plan steps 4b, 4c and 4d, decisions
-D29, D46, D60)
+Golden frames of the control panel (plan steps 4b, 4c, 4d and 4e,
+decisions D29, D46, D60, D66)
 
 Canvas: version 1797184179-5a20 (approved by the owner, 2026-12-14):
 Presets, Readback, the readback home tags with the new text frames, and
@@ -10,8 +10,15 @@ home with the Limits item and the L tag; the home screens of version
 1797168076-4d12; the scan status screens of version 1797166530-2703).
 Renderer: firmware/hwtest/uimock/render.c (not in git), with a second
 screen table for the golden-only frames. sha256 of that render.c:
-380ffa0d5dd0e9d9802b6de83924c8e533bad6243e04c9f55819caa38ef39e47
-Date: 2026-12-13.
+b2fbd79402fe6165fe32eb48c79a61dfc4a856d207fbb963b9768bc5ba8d94b1
+Date: 2026-12-16.
+
+Step 4e (rotary encoder, owner-approved text, 2026-12-16): the Set V/I
+hint of the list mode is "press: edit" in place of "hold fwd: edit", in the
+same place. Only this string changed in render.c, and only these 10 frames
+changed: setvi-a-list-v, setvi-a-list-i, setvi-a-start-5v,
+setvi-a-worst-21v (each with its -f0 twin), setvi-a-no-pps,
+setvi-a-limited. The canvas version above still has the old text.
 
 Commands:
   make -C firmware/hwtest/uimock

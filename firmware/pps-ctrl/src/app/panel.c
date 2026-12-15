@@ -9,8 +9,9 @@
 //   a 1 px rule and the effective range (2 lines); the L tag when the
 //   user limits cut the range; one menu row "< item >" at the bottom.
 // - Set V/I and Limits (navigation model A, D32): a list with a pointer.
-//   Hold fwd edits the focused value in a rounded white box; the value
-//   is saved 2 s after the last key event (D33). Hold back goes home.
+//   A press edits the focused value in a rounded white box; the next
+//   press saves it at once, and so do 2 s with no turn (D33, D63). A hold
+//   cancels the edit (D63). In the list a hold goes home.
 // - Scan charger: rounded inverted heading, then one row per PDO with a
 //   pointer on the focused row, 5 rows, a scroll bar for more (D45); or a
 //   centred status text. While the screen is open it scans again 3 s
@@ -23,14 +24,16 @@
 // - Readback (D54-D56): "Show on home" and "Check", then the result of
 //   the last check. On home, with "Show on home" on, a check each 1 s and
 //   the measured V and I with an M (or CL) tag when the charger gives them.
-// - Dim (D57): panel_dim() after 60 s with no key activity; the first
-//   press while dimmed only wakes.
-// - Full-screen home (D58, canvas home-full-*): 5 s after the last key
-//   activity on home the menu row hides; home then uses all 64 rows with
-//   11x27 digits. The first press while it is hidden only shows the row.
-// Keys (D49 for the lists, owner for the home menu): home: short fwd/back
-// = next/previous item (wrap), long fwd = open. Lists: short fwd/back = previous/next row (up/down, wrap). Edit
-// mode: short fwd/back = one step up/down. KEY_BOTH does nothing.
+// - Dim (D57): panel_dim() after 60 s with no turn or press; the first
+//   turn or press while dimmed only wakes.
+// - Full-screen home (D58, canvas home-full-*): 5 s after the last turn or
+//   press on home the menu row hides; home then uses all 64 rows with
+//   11x27 digits. The first turn or press while it is hidden only shows
+//   the row.
+// Encoder (D62, owner): one click right = next item or row (down), one
+// click left = previous item or row (up); both wrap. Edit mode: right =
+// one step up, left = one step down. Press = open, edit, switch, run or
+// save. Hold = home (from the preset actions: the Presets list).
 //
 // Redraw (D28): the panel builds a screen model on each pass. Only when
 // the model changes, it draws the full screen into a back buffer, then
@@ -85,7 +88,7 @@
 // Preset refusal texts (D52), one table as s_msgText.
 static const char *const s_preText[] = { "", "slot is empty", "outside user limits", "charger cannot do it",
 	"charger has no PPS", "no charger yet" };
-#define PRE_TEXT_MS 3000u // a refusal text shows this long (or to the next key event)
+#define PRE_TEXT_MS 3000u // a refusal text shows this long (or to the next turn or press)
 #define RB_POLL_MS  1000u // home poll: 1 s after the end of the last check (D56)
 
 // A PDO row never wraps: a list row holds 19 characters, (124 - 6) / 6
@@ -172,7 +175,9 @@ static uint8_t s_cursor;
 
 static uint16_t s_mv;        // set point shown and edited
 static uint16_t s_ma;
-static bool s_commitPending; // a saved set point is not accepted yet (BUSY)
+static uint16_t s_cMv;       // saved set point that goes to the policy
+static uint16_t s_cMa;
+static bool s_commitPending; // it is not accepted yet (BUSY)
 static int s_lastResult;     // result of the last commit (PE_REQ_*)
 static uint32_t s_resActive; // contract RDO at that commit
 static uint32_t s_resTarget; // target RDO at that commit
@@ -181,7 +186,9 @@ static uint32_t s_resCaps;   // Source_Capabilities count at that commit
 // Navigation model A (D32, D33).
 static uint8_t s_focus;      // focused row
 static bool s_edit;          // edit mode
-static bool s_drop;          // drop key events until all keys are up
+static bool s_dropPress;     // drop all events until the switch is up
+static bool s_dropTurn;      // drop turns until a gap of PANEL_TURN_GAP_MS (D64)
+static uint32_t s_turnMs;    // time of the last turn
 static bool s_wasDown;       // keys_any_down() in the last pass
 static uint32_t s_saveMs;    // the save timer starts here
 static uint16_t s_startMv;   // Set V/I: set point at the edit entry
@@ -332,7 +339,7 @@ static void commit( void )
 	if ( !s_commitPending )
 		return;
 	ctl_set_t r;
-	int res = ctl_set_pps( s_mv, s_ma, &r );
+	int res = ctl_set_pps( s_cMv, s_cMa, &r );
 	if ( res == PE_REQ_BUSY )
 		return; // negotiation in progress: try again in the next pass
 	s_commitPending = false;
@@ -614,20 +621,30 @@ static void scan_clamp( uint8_t n )
 		s_first = top;
 }
 
-// Next or previous row of n, with wrap (D32, D45).
-// D49: short fwd = previous (up), short back = next (down).
-#define LIST_DIR( k ) ( ( k ) == KEY_FWD ? -1 : 1 )
-static uint8_t wrap_step( uint8_t row, uint8_t n, int dir )
+// Row or item after some clicks: right = next (down), left = previous
+// (up), with wrap (D62).
+static uint8_t wrap_step( uint8_t row, uint8_t n, int steps )
 {
-	return (uint8_t)( dir > 0 ? ( row + 1u ) % n : ( row + n - 1u ) % n );
+	int r = ( row + steps ) % n;
+	return (uint8_t)( r < 0 ? r + n : r );
+}
+
+// The event that woke the display, showed the menu row or ended a refusal
+// text does nothing else, and neither does the rest of that gesture (D64):
+// a turn ends after a gap, a press at the release.
+static void drop_gesture( const key_ev_t *ev )
+{
+	if ( ev->kind == KEV_TURN )
+		s_dropTurn = true;
+	else
+		s_dropPress = true;
 }
 
 static void key_menu( const key_ev_t *ev, uint32_t now )
 {
-	// Home menu (owner): short fwd = next item, short back = previous.
-	if ( ev->kind == KEV_SHORT && ev->key != KEY_BOTH )
-		s_cursor = wrap_step( s_cursor, (uint8_t)MENU_N, -LIST_DIR( ev->key ) );
-	else if ( ev->key == KEY_FWD && ev->kind == KEV_LONG )
+	if ( ev->kind == KEV_TURN )
+		s_cursor = wrap_step( s_cursor, (uint8_t)MENU_N, ev->steps );
+	else if ( ev->kind == KEV_SHORT )
 		s_menu[s_cursor].open( now );
 }
 
@@ -635,7 +652,6 @@ static void key_menu( const key_ev_t *ev, uint32_t now )
 static void edit_start( uint32_t now )
 {
 	s_edit = true;
-	s_drop = true; // the rest of the hold that opened the edit
 	s_saveMs = now;
 	if ( s_screen == SCR_SETVI )
 	{
@@ -647,7 +663,7 @@ static void edit_start( uint32_t now )
 		s_lim = *ctl_user_limits();
 }
 
-// Edit end, 2 s after the last key event: save, back to list mode.
+// Edit end, a press or 2 s after the last turn: save, back to list mode.
 static void edit_save( void )
 {
 	s_edit = false;
@@ -656,6 +672,8 @@ static void edit_save( void )
 		// An end value equal to the start value commits nothing (D34).
 		if ( s_mv != s_startMv || s_ma != s_startMa )
 		{
+			s_cMv = s_mv;
+			s_cMa = s_ma;
 			s_commitPending = true;
 			commit();
 		}
@@ -677,57 +695,83 @@ static void edit_save( void )
 	}
 }
 
-// Set V/I (2 rows) and Limits (4 rows), navigation model A (D32).
+// Edit end with a hold (D63): nothing is sent or saved, the old value
+// shows again. (A BUSY save of an earlier edit stays; its value is the
+// start value here.)
+static void edit_cancel( void )
+{
+	s_edit = false;
+	if ( s_screen == SCR_SETVI )
+	{
+		s_mv = s_startMv;
+		s_ma = s_startMa;
+	}
+}
+
+// A turn in edit mode: the single step, once per click, up to the end of
+// the range.
+static void edit_turn( int steps )
+{
+	int dir = steps > 0 ? 1 : -1;
+	for ( int n = steps * dir; n > 0; n-- )
+	{
+		bool changed;
+		if ( s_screen == SCR_LIMITS )
+			changed = step_limit( s_focus, dir );
+		else
+			changed = s_focus ? step_ma( dir ) : step_mv( dir );
+		if ( !changed )
+			return;
+	}
+}
+
+// Set V/I (2 rows) and Limits (4 rows), navigation model A (D32, D62).
 static void key_list( const key_ev_t *ev, uint32_t now )
 {
-	uint8_t rows = s_screen == SCR_SETVI ? 2u : LIM_ROWS;
-	int dir = ev->key == KEY_FWD ? 1 : -1;
 	if ( s_edit )
 	{
-		if ( ev->kind != KEV_SHORT && ev->kind != KEV_REPEAT )
-			return; // a long press does nothing in edit mode
-		s_saveMs = now;
-		if ( s_screen == SCR_SETVI )
-			(void)( s_focus ? step_ma( dir ) : step_mv( dir ) );
+		if ( ev->kind == KEV_SHORT )
+			edit_save();
+		else if ( ev->kind == KEV_LONG )
+			edit_cancel();
 		else
-			(void)step_limit( s_focus, dir );
+		{
+			s_saveMs = now;
+			edit_turn( ev->steps );
+		}
 		return;
 	}
-	if ( ev->kind == KEV_SHORT )
-		s_focus = wrap_step( s_focus, rows, LIST_DIR( ev->key ) );
-	else if ( ev->kind == KEV_LONG && ev->key == KEY_BACK )
+	if ( ev->kind == KEV_TURN )
+		s_focus = wrap_step( s_focus, s_screen == SCR_SETVI ? 2u : LIM_ROWS, ev->steps );
+	else if ( ev->kind == KEV_LONG )
 	{
 		// Leaving Limits after a failed flash write: try the save again.
 		if ( s_screen == SCR_LIMITS && settings_state() == SET_FAILED )
 			ctl_set_limits( ctl_user_limits() );
 		s_screen = SCR_HOME;
 	}
-	else if ( ev->kind == KEV_LONG )
+	else if ( s_screen == SCR_LIMITS && s_focus == 0 )
 	{
-		if ( s_screen == SCR_LIMITS && s_focus == 0 )
-		{
-			// The switch changes at once (no edit mode).
-			pps_user_t u = *ctl_user_limits();
-			u.on = !u.on;
-			ctl_set_limits( &u );
-		}
-		else
-			edit_start( now );
+		// The switch changes at once (no edit mode).
+		pps_user_t u = *ctl_user_limits();
+		u.on = !u.on;
+		ctl_set_limits( &u );
 	}
+	else
+		edit_start( now );
 }
 
-// Presets list (D51): short = previous/next slot, hold fwd = action list,
-// hold back = home.
+// Presets list (D51): turn = slot, press = action list, hold = home.
 static void key_presets( const key_ev_t *ev )
 {
-	if ( ev->kind == KEV_SHORT )
+	if ( ev->kind == KEV_TURN )
 	{
-		s_focus = wrap_step( s_focus, PRESET_N, LIST_DIR( ev->key ) );
+		s_focus = wrap_step( s_focus, PRESET_N, ev->steps );
 		pre_scroll();
 	}
-	else if ( ev->kind == KEV_LONG && ev->key == KEY_BACK )
-		s_screen = SCR_HOME;
 	else if ( ev->kind == KEV_LONG )
+		s_screen = SCR_HOME;
+	else
 	{
 		s_screen = SCR_PRE_ACT;
 		s_slot = s_focus;
@@ -736,77 +780,67 @@ static void key_presets( const key_ev_t *ev )
 	}
 }
 
-// Presets action list (D51): short = Use / Save, hold fwd = run it, hold
-// back = the list on the same slot.
+// Presets action list (D51): turn = Use / Save, press = run it, hold = the
+// list on the same slot.
 static void key_pre_act( const key_ev_t *ev, uint32_t now )
 {
-	// Repeat ticks do nothing here; they are not a new key event (a held
-	// Use keeps its refusal text).
-	if ( ev->kind == KEV_REPEAT )
-		return;
 	if ( s_preMsg )
 	{
-		// A key event only ends a refusal text; the rest of that press
-		// does nothing (as the first-press wake, D57).
+		// A turn or press only ends a refusal text (D52, D64).
 		s_preMsg = 0;
-		s_drop = true;
+		drop_gesture( ev );
 		return;
 	}
-	if ( ev->kind == KEV_SHORT )
-		s_aFocus = wrap_step( s_aFocus, 2, LIST_DIR( ev->key ) );
-	else if ( ev->kind == KEV_LONG && ev->key == KEY_BACK )
+	if ( ev->kind == KEV_TURN )
 	{
-		s_screen = SCR_PRESETS;
-		s_focus = s_slot;
-		pre_scroll();
+		s_aFocus = wrap_step( s_aFocus, 2, ev->steps );
+		return;
 	}
-	else if ( ev->kind == KEV_LONG && s_aFocus == 0 )
+	if ( ev->kind == KEV_SHORT && s_aFocus == 0 )
 	{
 		s_usePending = true;
 		s_useSlot = s_slot;
 		use_step( now );
+		return;
 	}
-	else if ( ev->kind == KEV_LONG )
-	{
+	if ( ev->kind == KEV_SHORT )
 		(void)ctl_preset_save( s_slot );
-		s_screen = SCR_PRESETS;
-		s_focus = s_slot;
-		pre_scroll();
-	}
+	s_screen = SCR_PRESETS;
+	s_focus = s_slot;
+	pre_scroll();
 }
 
-// Readback menu (D56): short = row, hold fwd on row 1 = the switch (on
-// also starts a check), on row 2 = one check; hold back = home.
+// Readback menu (D56): turn = row, press on row 1 = the switch (on also
+// starts a check), on row 2 = one check; hold = home.
 static void key_readback( const key_ev_t *ev )
 {
-	if ( ev->kind == KEV_SHORT )
-		s_focus = wrap_step( s_focus, 2, LIST_DIR( ev->key ) );
-	else if ( ev->kind == KEV_LONG && ev->key == KEY_BACK )
+	if ( ev->kind == KEV_TURN )
+		s_focus = wrap_step( s_focus, 2, ev->steps );
+	else if ( ev->kind == KEV_LONG )
 		s_screen = SCR_HOME;
-	else if ( ev->kind == KEV_LONG && s_focus == 0 )
+	else if ( s_focus == 0 )
 	{
 		bool on = !ctl_readback_show();
 		ctl_set_readback_show( on );
 		if ( on )
 			rb_ask();
 	}
-	else if ( ev->kind == KEV_LONG )
+	else
 		rb_ask();
 }
 
+// Scan list (D45): turn = row, a press does nothing, hold = home.
 static void key_scan( const key_ev_t *ev )
 {
-	if ( ev->key == KEY_BACK && ev->kind == KEV_LONG )
+	if ( ev->kind == KEV_LONG )
 	{
 		s_screen = SCR_HOME;
 		return;
 	}
-	if ( ev->kind != KEV_SHORT )
-		return; // a repeat or a long fwd does nothing here
 	uint8_t n = scan_rows();
-	if ( n == 0 )
+	if ( ev->kind != KEV_TURN || n == 0 )
 		return;
-	s_focus = wrap_step( s_focus, n, LIST_DIR( ev->key ) );
+	s_focus = wrap_step( s_focus, n, ev->steps );
 	scan_clamp( n );
 }
 
@@ -817,15 +851,22 @@ void panel_key( const key_ev_t *ev, uint32_t now )
 	bool wake = s_dim || s_rowHidden;
 	s_dim = false;
 	s_rowHidden = false;
+	if ( ev->kind == KEV_TURN )
+	{
+		if ( (uint32_t)( now - s_turnMs ) >= PANEL_TURN_GAP_MS )
+			s_dropTurn = false; // a new turn
+		s_turnMs = now;
+	}
+	else
+		s_dropTurn = false; // a press is a new gesture: the dropped turn is over
 	if ( wake )
 	{
-		// The first press while dimmed or with the home row hidden only
-		// wakes and shows the row (D57, D58).
-		s_drop = true;
+		// The first turn or press while dimmed or with the home row hidden
+		// only wakes and shows the row (D57, D58).
+		drop_gesture( ev );
 		return;
 	}
-	// Both keys do nothing; drop the rest of a hold (D32) or of a wake press.
-	if ( ev->key == KEY_BOTH || s_drop )
+	if ( s_dropPress || ( s_dropTurn && ev->kind == KEV_TURN ) )
 		return;
 	switch ( s_screen )
 	{
@@ -1086,7 +1127,7 @@ static void draw_setvi( gfx_t *g, const model_t *m )
 	}
 	gfx_text( g, 80, 8, "Set V/I", true );
 	gfx_text( g, centre_ink( m->line ), 48, m->line, true );
-	const char *hint = m->edit ? "saves after 2 s" : "hold fwd: edit";
+	const char *hint = m->edit ? "saves after 2 s" : "press: edit";
 	gfx_text( g, centre_ink( hint ), MENU_Y, hint, true );
 }
 
@@ -1276,7 +1317,9 @@ void panel_init( uint32_t now )
 	s_cursor = 0;
 	s_focus = 0;
 	s_edit = false;
-	s_drop = false;
+	s_dropPress = false;
+	s_dropTurn = false;
+	s_turnMs = now;
 	s_wasDown = false;
 	s_commitPending = false;
 	s_lastResult = PE_REQ_OK;
@@ -1304,7 +1347,8 @@ void panel_init( uint32_t now )
 
 // Home menu row (D58): it hides PANEL_ROW_MS after the last key activity
 // on home or the entry to home. The first press while it is hidden only
-// shows it (the rest of that press is dropped, as the dim wake).
+// shows it (the rest of that press is dropped, as the dim wake); a turn
+// does the same in panel_key().
 static void row_step( uint32_t now, bool down )
 {
 	if ( s_screen != SCR_HOME )
@@ -1316,7 +1360,7 @@ static void row_step( uint32_t now, bool down )
 	if ( down )
 	{
 		if ( s_rowHidden && !s_wasDown )
-			s_drop = true;
+			s_dropPress = true;
 		s_rowHidden = false;
 		s_rowMs = now;
 	}
@@ -1331,7 +1375,7 @@ static void dim_step( uint32_t now, bool down )
 	if ( down )
 	{
 		if ( s_dim && !s_wasDown )
-			s_drop = true; // the first press while dimmed only wakes
+			s_dropPress = true; // the first press while dimmed only wakes
 		s_actMs = now;
 	}
 	uint32_t hr = pe->c.hardResetRx + pe->c.hardResetTx;
@@ -1348,13 +1392,13 @@ static void dim_step( uint32_t now, bool down )
 
 void panel_step( uint32_t now )
 {
-	// Save timer (D33): it restarts when all keys go up and never ends
-	// while a key is down.
+	// Save timer (D33): it restarts when the switch goes up and never ends
+	// while the switch is down.
 	bool down = keys_any_down();
 	dim_step( now, down );
 	row_step( now, down );
-	if ( s_drop && !down )
-		s_drop = false;
+	if ( !down )
+		s_dropPress = false;
 	if ( s_edit )
 	{
 		if ( s_wasDown && !down )

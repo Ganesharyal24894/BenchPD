@@ -16,10 +16,17 @@ uint32_t board_take_reset_flags( void )
 bool board_service_mode( void )
 {
 	RCC->APB2PCENR |= RCC_APB2Periph_GPIOA;
-	funDigitalWrite( PA0, FUN_HIGH ); // OUTDR 1: pull-up
-	funPinMode( PA0, GPIO_CFGLR_IN_PUPD );
-	Delay_Ms( 1 );
-	return !funDigitalRead( PA0 );
+	funDigitalWrite( PA5, FUN_HIGH ); // OUTDR 1: pull-up
+	funPinMode( PA5, GPIO_CFGLR_IN_PUPD );
+	// Only a pin that stays low is a pressed knob: a pin that the pull-up
+	// still charges must not look pressed.
+	for ( int i = 0; i < 50; i++ )
+	{
+		Delay_Ms( 1 );
+		if ( funDigitalRead( PA5 ) )
+			return false;
+	}
+	return true;
 }
 
 void board_debug_pins_to_uart( void )

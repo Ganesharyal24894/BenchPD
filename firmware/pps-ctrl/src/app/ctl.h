@@ -1,6 +1,5 @@
-// Control API: the user requests to the policy engine. The SDI console
-// uses it now; later front-ends (buttons, a UART console) use the same
-// rounding and limits. No text output here.
+// Control API: the user requests to the policy engine. The shell (SDI or
+// UART) and the control panel use the same rounding and limits. No text output here.
 //
 // Main loop context only.
 
