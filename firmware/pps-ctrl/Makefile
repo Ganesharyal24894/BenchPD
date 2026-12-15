@@ -143,7 +143,7 @@ SRC_BOARD := src/board/board.c src/board/pd_phy.c src/board/sdi.c src/board/i2c_
 HOST_CC ?= cc
 HOST_CFLAGS := -std=gnu11 -Wall -Wextra -Werror -O1 -DHOST_TEST \
 	-DFW_VERSION='"host"' -Isrc -Itest
-HOST_TESTS := lib pd_msg pps_limits cmd sink keys keys_knob4 panel settings \
+HOST_TESTS := lib pd_msg pps_limits cmd sink keys keys_knob4 panel settings display \
 	pps_limits_floor4000 sink_floor4000 panel_floor4000 settings_floor4000
 
 TEST_SRC_lib        := test/test_lib.c test/test.c $(SRC_LIB)
@@ -156,6 +156,7 @@ TEST_SRC_keys       := test/test_keys.c test/test.c src/app/keys.c
 TEST_SRC_keys_knob4 := $(TEST_SRC_keys)
 TEST_SRC_panel      := test/test_panel.c test/test.c test/sink_fixture.c test/fakes/stub_phy.c \
 	test/fakes/fake_flash.c $(SRC_LIB) $(SRC_PD) $(SRC_APP)
+TEST_SRC_display    := test/test_display.c test/test.c src/board/display.c src/lib/gfx.c src/lib/font5x7.c
 TEST_SRC_settings   := test/test_settings.c test/test.c test/sink_fixture.c test/fakes/stub_phy.c \
 	test/fakes/fake_flash.c $(SRC_LIB) $(SRC_PD) $(SRC_APP)
 # Extra compiler options per binary. The panel test adds a menu item and

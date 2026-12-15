@@ -173,11 +173,12 @@ static bool s_drawnValid;
 static uint8_t s_screen;
 static uint8_t s_cursor;
 
-static uint16_t s_mv;        // set point shown and edited
+static uint16_t s_mv;        // set point shown; in an edit one of them is edited
 static uint16_t s_ma;
-static uint16_t s_cMv;       // saved set point that goes to the policy
+static uint16_t s_cMv;       // saved values that go to the policy
 static uint16_t s_cMa;
-static bool s_commitPending; // it is not accepted yet (BUSY)
+static bool s_pendMv;        // s_cMv is not accepted yet (BUSY)
+static bool s_pendMa;        // s_cMa is not accepted yet (BUSY)
 static int s_lastResult;     // result of the last commit (PE_REQ_*)
 static uint32_t s_resActive; // contract RDO at that commit
 static uint32_t s_resTarget; // target RDO at that commit
@@ -246,16 +247,24 @@ static uint16_t max_ma( uint16_t mv )
 	return ma >= PPS_MIN_MA ? ma : 0u;
 }
 
-// Move s_mv by dir steps of PANEL_STEP_MV inside the effective range. Skip
-// voltages that no APDO covers. Cut the current to the limit at the new
-// voltage (D3). Return true if the value changed.
-static bool step_mv( int dir )
+// Cut *ma to the highest current at mv (D3). It never goes up. No change
+// when mv is outside the range: ctl_set_pps() then refuses the pair.
+static void cut_ma( uint16_t mv, uint16_t *ma )
+{
+	uint16_t lim = max_ma( mv );
+	if ( lim && *ma > lim )
+		*ma = lim;
+}
+
+// Move *pmv by one step of PANEL_STEP_MV (dir 1 or -1) inside the effective
+// range. Skip voltages that no APDO covers. Return true if the value changed.
+static bool step_mv( uint16_t *pmv, int dir )
 {
 	pps_range_t r;
 	range( &r );
 	if ( !r.any )
 		return false;
-	int32_t mv = s_mv;
+	int32_t mv = *pmv;
 	for ( ;; )
 	{
 		mv += dir * (int32_t)PANEL_STEP_MV;
@@ -268,14 +277,9 @@ static bool step_mv( int dir )
 		if ( mv == (int32_t)r.maxMv || mv == (int32_t)r.minMv )
 			return false; // end of the range: keep the old value
 	}
-	if ( mv == (int32_t)s_mv )
+	if ( mv == (int32_t)*pmv )
 		return false;
-	s_mv = (uint16_t)mv;
-	uint16_t lim = max_ma( s_mv );
-	if ( s_ma > lim )
-		s_ma = lim;
-	if ( s_ma < PPS_MIN_MA )
-		s_ma = PPS_MIN_MA;
+	*pmv = (uint16_t)mv;
 	return true;
 }
 
@@ -297,52 +301,75 @@ static bool step_ma( int dir )
 	return true;
 }
 
-// With no open edit, the set point follows the policy engine target, so a
-// shell "set" shows here too. No PPS target: the start value (D2) inside
-// the effective range.
-static void follow_target( void )
+// The set point in force: the policy engine target, so a shell "set", "5v"
+// or a preset counts. No PPS target: the start value (D2) inside the
+// effective range. A saved value that still waits (BUSY) replaces its field.
+static void in_force( uint16_t *mv, uint16_t *ma )
 {
-	if ( s_commitPending || ( s_screen == SCR_SETVI && s_edit ) )
-		return;
 	const pe_t *pe = ctl_pe();
-	if ( pe->target.kind == CT_PPS )
-	{
-		s_mv = pe->target.mv;
-		s_ma = pe->target.ma;
-		return;
-	}
-	s_mv = START_MV;
-	s_ma = START_MA;
 	pps_range_t r;
 	range( &r );
-	if ( !r.any )
-		return;
-	if ( s_mv > r.maxMv )
-		s_mv = r.maxMv;
-	if ( s_mv < r.minMv )
-		s_mv = r.minMv;
-	if ( !max_ma( s_mv ) )
+	if ( pe->target.kind == CT_PPS )
 	{
-		// In a gap between two APDOs: the next covered voltage.
-		if ( !step_mv( 1 ) )
-			(void)step_mv( -1 );
+		*mv = pe->target.mv;
+		*ma = pe->target.ma;
 	}
-	uint16_t lim = max_ma( s_mv );
-	if ( lim && s_ma > lim )
-		s_ma = lim;
+	else
+	{
+		*mv = START_MV;
+		*ma = START_MA;
+		if ( r.any )
+		{
+			if ( *mv > r.maxMv )
+				*mv = r.maxMv;
+			if ( *mv < r.minMv )
+				*mv = r.minMv;
+			// In a gap between two APDOs: the next covered voltage.
+			if ( !max_ma( *mv ) && !step_mv( mv, 1 ) )
+				(void)step_mv( mv, -1 );
+			cut_ma( *mv, ma );
+		}
+	}
+	if ( s_pendMa )
+		*ma = s_cMa;
+	if ( s_pendMv )
+	{
+		*mv = s_cMv;
+		cut_ma( *mv, ma );
+	}
 }
 
-// The saved set point goes to the policy; BUSY: try again in the next
-// pass, also on other screens (D18, D33).
+// Show the set point in force. In a Set V/I edit, the edited field keeps its
+// value; the other field shows the value that a save would send now (D69).
+static void follow_target( void )
+{
+	uint16_t mv, ma;
+	in_force( &mv, &ma );
+	bool edit = s_screen == SCR_SETVI && s_edit;
+	if ( !edit || s_focus != 0 )
+		s_mv = mv;
+	if ( !edit || s_focus == 0 )
+	{
+		s_ma = ma;
+		if ( edit )
+			cut_ma( s_mv, &s_ma );
+	}
+}
+
+// The saved field goes to the policy with the other field in force now; BUSY:
+// try again in the next pass, also on other screens (D18, D33, D69).
 static void commit( void )
 {
-	if ( !s_commitPending )
+	if ( !s_pendMv && !s_pendMa )
 		return;
+	uint16_t mv, ma;
+	in_force( &mv, &ma );
 	ctl_set_t r;
-	int res = ctl_set_pps( s_cMv, s_cMa, &r );
+	int res = ctl_set_pps( mv, ma, &r );
 	if ( res == PE_REQ_BUSY )
 		return; // negotiation in progress: try again in the next pass
-	s_commitPending = false;
+	s_pendMv = false;
+	s_pendMa = false;
 	s_lastResult = res == PE_REQ_SAME ? PE_REQ_OK : res;
 	s_resActive = ctl_pe()->active.rdo;
 	s_resTarget = ctl_pe()->target.rdo;
@@ -651,16 +678,16 @@ static void key_menu( const key_ev_t *ev, uint32_t now )
 // Edit entry on the focused value row (D32, D33).
 static void edit_start( uint32_t now )
 {
-	s_edit = true;
 	s_saveMs = now;
 	if ( s_screen == SCR_SETVI )
 	{
-		follow_target();
+		follow_target(); // before s_edit: both fields take the value in force
 		s_startMv = s_mv;
 		s_startMa = s_ma;
 	}
 	else
 		s_lim = *ctl_user_limits();
+	s_edit = true;
 }
 
 // Edit end, a press or 2 s after the last turn: save, back to list mode.
@@ -669,14 +696,19 @@ static void edit_save( void )
 	s_edit = false;
 	if ( s_screen == SCR_SETVI )
 	{
-		// An end value equal to the start value commits nothing (D34).
-		if ( s_mv != s_startMv || s_ma != s_startMa )
+		// Only the edited field is saved (D69). An end value equal to the
+		// start value commits nothing (D34).
+		if ( s_focus == 0 && s_mv != s_startMv )
 		{
 			s_cMv = s_mv;
-			s_cMa = s_ma;
-			s_commitPending = true;
-			commit();
+			s_pendMv = true;
 		}
+		else if ( s_focus != 0 && s_ma != s_startMa )
+		{
+			s_cMa = s_ma;
+			s_pendMa = true;
+		}
+		commit();
 	}
 	else
 	{
@@ -696,16 +728,10 @@ static void edit_save( void )
 }
 
 // Edit end with a hold (D63): nothing is sent or saved, the old value
-// shows again. (A BUSY save of an earlier edit stays; its value is the
-// start value here.)
+// shows again (follow_target()). A BUSY save of an earlier edit stays.
 static void edit_cancel( void )
 {
 	s_edit = false;
-	if ( s_screen == SCR_SETVI )
-	{
-		s_mv = s_startMv;
-		s_ma = s_startMa;
-	}
 }
 
 // A turn in edit mode: the single step, once per click, up to the end of
@@ -719,7 +745,7 @@ static void edit_turn( int steps )
 		if ( s_screen == SCR_LIMITS )
 			changed = step_limit( s_focus, dir );
 		else
-			changed = s_focus ? step_ma( dir ) : step_mv( dir );
+			changed = s_focus ? step_ma( dir ) : step_mv( &s_mv, dir );
 		if ( !changed )
 			return;
 	}
@@ -1321,7 +1347,8 @@ void panel_init( uint32_t now )
 	s_dropTurn = false;
 	s_turnMs = now;
 	s_wasDown = false;
-	s_commitPending = false;
+	s_pendMv = false;
+	s_pendMa = false;
 	s_lastResult = PE_REQ_OK;
 	s_scan = SCAN_ASK;
 	s_first = 0;

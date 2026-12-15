@@ -13,6 +13,10 @@
 #include "lib/gfx.h"
 
 #define DISPLAY_RETRY_MS 2000u // init again after this time with no display
+// At power-up the display answers later than the first try (bench: after
+// 2 ms, before 50 ms): short retries until it answers, for the first second.
+#define DISPLAY_START_RETRY_MS 50u
+#define DISPLAY_START_MS       1000u
 
 // Contrast (SSD1306 datasheet rev 1.1, 10.1.7: command 81h, then 00h-FFh;
 // the segment current goes up with the value). Normal: the init value.
@@ -27,7 +31,7 @@ void display_init( uint32_t now );
 // page), then return. The chunk bit is cleared before the send; a draw
 // during the send sets it again, so the chunk goes again later. After an
 // init all chunks of g are sent again. With no display: init again each
-// DISPLAY_RETRY_MS, else do nothing.
+// DISPLAY_RETRY_MS (DISPLAY_START_RETRY_MS after the start), else do nothing.
 void display_poll( gfx_t *g, uint32_t now );
 
 // Dim on or off (control panel D57). The next display_poll() sends the

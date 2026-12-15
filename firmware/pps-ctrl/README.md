@@ -55,7 +55,7 @@ other counts per click of the encoder).
 | `src/pd/` | USB PD logic: messages, set-point limits, PHY port (`pd_phy.h`), sink policy engine. No hardware access. | `lib/`, `pd/` |
 | `src/app/` | User control: command parser, control API (`ctl`), caps and status text (`report`), console, encoder events (`keys`), panel screens (`panel`, `view`). No hardware access. | `lib/`, `pd/`, `app/` |
 | `src/board/` | Hardware access: reset flags and service mode, USBPD PHY and interrupt, SDI terminal link, UART, bit-bang I2C, SSD1306 display, rotary encoder (TIM2), flash pages. | `lib/`, `pd/`, `board/`, `ch32fun.h` |
-| `test/` | Host tests, test helpers and the PHY stub (`test/fakes/`). | `lib/`, `pd/`, `app/`, `test/` |
+| `test/` | Host tests, test helpers and the PHY stub (`test/fakes/`). | `lib/`, `pd/`, `app/`, `test/`, `board/display.h`, `board/i2c_bb.h` |
 
 Includes use the layer prefix, for example `#include "pd/pd_msg.h"`.
 
@@ -98,7 +98,7 @@ firmware never drives these lines high. The encoder uses the internal
 pull-ups on A, B and the switch; TIM2 counts A and B. If the encoder module
 has its own pull-ups, connect them to 3.3 V, not to 5 V (the pin limit is
 VDD + 0.3 V). With no display, the firmware works as before and looks for
-the display again each 2 s.
+the display again: each 50 ms in the first second, then each 2 s.
 
 Encoder (a hold is 0.7 s and acts at 0.7 s, not at the release):
 - Home: one click right = next menu item, left = previous item (Scan
@@ -113,7 +113,10 @@ Encoder (a hold is 0.7 s and acts at 0.7 s, not at the release):
   (left), with no acceleration. Press = save at once. With no press, the
   value is saved 2 s after the last click. Hold = cancel: nothing is sent
   or saved and the old value shows again. A Set V/I value that ends at its
-  start value sends nothing.
+  start value sends nothing. A save sends only the edited value. The other
+  one is the value in force at that time, so a `set`, `5v` or preset during
+  the edit stays. If the new voltage does not allow the present current, the
+  current goes down.
 - A turn while the knob is pressed does nothing.
 - Limits: a press on the first row switches the limits on or off at
   once. The rows min V, max V and max I set the user limits (100 mV and

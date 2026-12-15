@@ -152,10 +152,6 @@ int main( void )
 	out_printf( "pps-ctrl %s build %s\r\n", FW_VERSION, BUILD_DATE );
 	if ( PPS_V_FLOOR_MV > 0u )
 		out_printf( "PPS voltage floor %u mV\r\n", (unsigned)PPS_V_FLOOR_MV );
-	if ( display_addr() )
-		out_printf( "Display at I2C 0x%02x\r\n", (unsigned)display_addr() );
-	else
-		out_puts( "No display found at I2C 0x3c or 0x3d\r\n" );
 	if ( limLoad == SET_LOAD_BLANK )
 		out_puts( "Limits: no saved data, off\r\n" );
 	else if ( limLoad == SET_LOAD_BAD )
@@ -168,6 +164,7 @@ int main( void )
 #endif
 	out_puts( "Type help for the commands.\r\n" );
 
+	bool displayLine = false; // the display line is printed once
 	while ( 1 )
 	{
 		uint32_t now = phy_now_ms();
@@ -190,5 +187,15 @@ int main( void )
 		settings_step( now ); // at most one flash step, in a quiet PD time
 		display_set_dim( panel_dim() ); // D57
 		display_poll( panel_gfx(), now ); // one chunk at most, last
+		// The display can answer some ms after the start: print the result when
+		// it answers, or after the short retries.
+		if ( !displayLine && ( display_addr() || now >= DISPLAY_START_MS ) )
+		{
+			displayLine = true;
+			if ( display_addr() )
+				out_printf( "Display at I2C 0x%02x\r\n", (unsigned)display_addr() );
+			else
+				out_puts( "No display found at I2C 0x3c or 0x3d\r\n" );
+		}
 	}
 }

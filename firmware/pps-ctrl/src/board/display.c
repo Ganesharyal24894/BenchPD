@@ -32,6 +32,8 @@ static const uint8_t s_init[] = {
 
 static uint8_t s_addr;    // 0 = no display
 static uint32_t s_tryMs;  // time of the last init attempt
+static uint32_t s_startMs; // time of display_init()
+static bool s_seen;       // a display answered since then
 static bool s_sendAll;    // after an init: send all chunks
 static uint8_t s_next;    // next chunk to look at (round robin)
 static bool s_dim;        // dim wanted (D57)
@@ -42,7 +44,7 @@ static bool init_at( uint8_t addr )
 	return i2c_write( addr, 0, 0 ) && i2c_write( addr, s_init, (uint8_t)sizeof( s_init ) );
 }
 
-void display_init( uint32_t now )
+static void try_init( uint32_t now )
 {
 	s_tryMs = now;
 	s_addr = 0;
@@ -51,7 +53,15 @@ void display_init( uint32_t now )
 	else if ( init_at( 0x3D ) )
 		s_addr = 0x3D;
 	s_sendAll = s_addr != 0;
+	s_seen = s_seen || s_addr != 0;
 	s_level = DISPLAY_CONTRAST; // the init sets it
+}
+
+void display_init( uint32_t now )
+{
+	s_startMs = now;
+	s_seen = false;
+	try_init( now );
 }
 
 void display_set_dim( bool dim )
@@ -68,8 +78,9 @@ void display_poll( gfx_t *g, uint32_t now )
 {
 	if ( !s_addr )
 	{
-		if ( (uint32_t)( now - s_tryMs ) >= DISPLAY_RETRY_MS )
-			display_init( now );
+		bool start = !s_seen && (uint32_t)( now - s_startMs ) < DISPLAY_START_MS;
+		if ( (uint32_t)( now - s_tryMs ) >= ( start ? DISPLAY_START_RETRY_MS : DISPLAY_RETRY_MS ) )
+			try_init( now );
 		return;
 	}
 	uint8_t want = s_dim ? DISPLAY_CONTRAST_DIM : DISPLAY_CONTRAST;

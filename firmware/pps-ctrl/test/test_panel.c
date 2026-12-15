@@ -1471,7 +1471,8 @@ static void test_setvi_edit( void )
 	clicks( 1 );
 	CHECK( sv_v( "6.00V", true, true ) && sv_i( "2.75A", false, true ) );
 	clicks( -1 );
-	CHECK( sv_v( "5.90V", true, true ) && sv_i( "2.75A", false, true ) );
+	// Back at 5.90 V before the save: the current in force (3.00 A) again.
+	CHECK( sv_v( "5.90V", true, true ) && sv_i( "3.00A", false, true ) );
 	// Clamp at both ends of the range.
 	turn( 100 );
 	CHECK( sv_v( "11.00V", true, true ) );
@@ -1480,7 +1481,7 @@ static void test_setvi_edit( void )
 	CHECK( sv_v( t, true, true ) );
 	n = stub_ntx;
 	save();
-	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 4, MIN_MV, 2750 ) );
+	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 4, MIN_MV, 3000 ) );
 	accept_and_ready();
 
 	// An edit with no step sends nothing.
@@ -1496,7 +1497,7 @@ static void test_setvi_edit( void )
 	CHECK( stub_ntx == n && !s_pe.targetPending );
 	// Hold in list mode: home.
 	hold();
-	CHECK( on_home() && state_is( "PPS OK", t, "2.75A" ) && home_v( t ) && home_i( "2.75A" ) );
+	CHECK( on_home() && state_is( "PPS OK", t, "3.00A" ) && home_v( t ) && home_i( "3.00A" ) );
 	(void)take_text();
 
 	// From fixed 5 V: one step up and one down, then 2 s: no Request, the
@@ -1551,10 +1552,11 @@ static void test_setvi_commit( void )
 	CHECK( s_pe.active.mv == 9000 );
 	panel_step( stub_now ); // the commit is accepted now
 	step();
-	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 4, 5200, 1000 ) );
+	// The saved voltage with the current in force now (the shell's 1.50 A).
+	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 4, 5200, 1500 ) );
 	accept_and_ready();
 	panel_step( stub_now );
-	CHECK( state_is( "PPS OK", "5.20V", "1.00A" ) );
+	CHECK( state_is( "PPS OK", "5.20V", "1.50A" ) );
 
 	// REFUSED shows on home: the charger drops its APDOs before the save.
 	open_setvi();
@@ -2222,7 +2224,7 @@ static void test_press_save( void )
 	panel_step( stub_now );
 	CHECK( s_pe.target.mv == 9400 && sv_v( "9.90V", true, true ) );
 	step();
-	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 5, 9400, 1300 ) );
+	CHECK( stub_ntx == n + 1 && last_tx()->obj[0] == pd_rdo_pps( 5, 9400, 1500 ) );
 	accept_and_ready();
 	hold(); // cancel the new edit
 	CHECK( sv_v( "9.40V", true, false ) );
@@ -2918,6 +2920,180 @@ static void test_review_4d_panel( void )
 	(void)take_text();
 }
 
+static uint32_t requests( void ) // Requests with no keep-alive
+{
+	return s_pe.c.requests - s_pe.c.keepAlive;
+}
+
+static bool contract( uint16_t mv, uint16_t ma )
+{
+	return s_pe.active.kind == CT_PPS && s_pe.active.mv == mv && s_pe.active.ma == ma && !s_pe.targetPending;
+}
+
+// PPS 9.00 V 1.50 A, Set V/I open, edit of V (row 0) or I (row 1).
+static void edit_at_9v( int row )
+{
+	g_own_9v();
+	keys_start();
+	open_setvi();
+	clicks( row );
+	press();
+}
+
+// A Set V/I save sends only the edited field; the other one is the value in
+// force at the save (D69). The screen shows that value during the edit.
+static void test_edit_fields( void )
+{
+	// Shell "set" during an I edit: its voltage stays.
+	edit_at_9v( 1 );
+	console_exec( "set 5 1.5" );
+	drive( UP, 100 );
+	CHECK( contract( 5000, 1500 ) && sv_v( "5.00V", false, true ) && sv_i( "1.50A", true, true ) );
+	uint32_t n = requests();
+	clicks( 1 );
+	press();
+	drive( UP, 100 );
+	CHECK( contract( 5000, 1550 ) && requests() == n + 1 );
+
+	// Shell "set" during a V edit: its current stays. The same with the 2 s
+	// save.
+	edit_at_9v( 0 );
+	clicks( 5 );
+	console_exec( "set 8 2" );
+	drive( UP, 100 );
+	CHECK( sv_v( "9.50V", true, true ) && sv_i( "2.00A", false, true ) );
+	drive( UP, PANEL_SAVE_MS );
+	CHECK( contract( 9500, 2000 ) );
+
+	// "5v" during an I edit: the voltage in force is the start value (D2).
+	edit_at_9v( 1 );
+	clicks( 1 );
+	console_exec( "5v" );
+	drive( UP, 100 );
+	CHECK( s_pe.active.kind == CT_FIXED && sv_v( "5.00V", false, true ) && sv_i( "1.55A", true, true ) );
+	press();
+	drive( UP, 100 );
+	CHECK( contract( 5000, 1550 ) );
+
+	// A preset during a V edit: its current stays (slot 2: 4.20 V 1.00 A).
+	edit_at_9v( 0 );
+	console_exec( "preset use 2" );
+	drive( UP, 100 );
+	CHECK( contract( 4200, 1000 ) && sv_v( "9.00V", true, true ) && sv_i( "1.00A", false, true ) );
+	clicks( 1 );
+	press();
+	drive( UP, 100 );
+	CHECK( contract( 9100, 1000 ) );
+
+	// The edited value equals its start value: nothing is sent, and the other
+	// set point stays.
+	edit_at_9v( 0 );
+	clicks( 2 );
+	console_exec( "set 5 2" );
+	drive( UP, 100 );
+	clicks( -2 );
+	n = requests();
+	press();
+	drive( UP, 3000 );
+	CHECK( contract( 5000, 2000 ) && requests() == n && sv_v( "5.00V", true, false ) );
+	// A cancel too.
+	edit_at_9v( 1 );
+	clicks( 3 );
+	console_exec( "set 5 2" );
+	drive( UP, 100 );
+	n = requests();
+	hold();
+	drive( UP, 3000 );
+	CHECK( contract( 5000, 2000 ) && requests() == n && sv_i( "2.00A", true, false ) );
+
+	// Limits changed during a V edit: the current that they cut stays.
+	edit_at_9v( 0 );
+	clicks( 5 );
+	console_exec( "limit 4 12 1.2" );
+	console_exec( "limit on" );
+	drive( UP, 100 );
+	CHECK( contract( 9000, 1200 ) && sv_i( "1.20A", false, true ) );
+	press();
+	drive( UP, 100 );
+	CHECK( contract( 9500, 1200 ) );
+	// Limits that do not allow the edited voltage: refused, as "set".
+	edit_at_9v( 0 );
+	clicks( 5 );
+	console_exec( "limit 4 9.2 2" );
+	console_exec( "limit on" );
+	drive( UP, 100 );
+	n = requests();
+	press();
+	drive( UP, 100 );
+	CHECK( contract( 9000, 1500 ) && requests() == n );
+	hold();
+	CHECK( state_is( "REFUSED", "9.00V", "1.50A" ) );
+
+	// The voltage needs a lower current: cut (D3). Back down: not raised.
+	start_5v();
+	shell_set( "set 5.9 3" );
+	keys_start();
+	open_setvi();
+	press();
+	clicks( 1 );
+	CHECK( sv_i( "2.75A", false, true ) );
+	press();
+	drive( UP, 100 );
+	CHECK( contract( 6000, 2750 ) );
+	press();
+	clicks( -1 );
+	press();
+	drive( UP, 100 );
+	CHECK( contract( 5900, 2750 ) );
+	// The edited current is too high at the voltage in force now: refused.
+	shell_set( "set 5 2.75" );
+	clicks( 1 );
+	press();
+	clicks( 3 ); // 2.90 A
+	console_exec( "set 9 1.5" );
+	drive( UP, 100 );
+	CHECK( contract( 9000, 1500 ) && sv_v( "9.00V", false, true ) && sv_i( "2.90A", true, true ) );
+	n = requests();
+	press();
+	drive( UP, 100 );
+	CHECK( contract( 9000, 1500 ) && requests() == n );
+
+	// BUSY retry: both saved fields wait, then go out in one Request. The
+	// voltage save takes the current of the shell "set" that was in progress.
+	edit_at_9v( 0 );
+	clicks( 1 ); // 9.10 V
+	console_exec( "set 5 2" );
+	step();
+	CHECK( s_pe.state == PE_WAIT_ACCEPT );
+	press(); // the save: BUSY
+	CHECK( sv_v( "9.10V", true, false ) && sv_i( "2.00A", false, false ) );
+	clicks( 1 );
+	press();
+	clicks( 2 ); // 2.10 A
+	press();     // BUSY
+	CHECK( sv_v( "9.10V", false, false ) && sv_i( "2.10A", true, false ) );
+	n = requests();
+	accept_and_ready();
+	CHECK( s_pe.active.mv == 5000 );
+	drive( UP, 100 );
+	CHECK( contract( 9100, 2100 ) && requests() == n + 1 );
+
+	// A shell "set" in the pass of the press that opens the edit: the edit
+	// starts with the new value (review item 7).
+	g_own_9v();
+	keys_start();
+	open_setvi();
+	console_exec( "set 8 1.5" );
+	press();
+	CHECK( sv_v( "8.00V", true, true ) );
+	drive( UP, 100 );
+	n = requests();
+	press();
+	drive( UP, 100 );
+	CHECK( contract( 8000, 1500 ) && requests() == n );
+	(void)take_text();
+}
+
 // The first turn or press on a dimmed display or with the home row hidden
 // only wakes or shows the row, and the rest of that gesture does nothing
 // (D57, D58, D64).
@@ -3041,6 +3217,7 @@ int main( void )
 	test_keys_model_a();
 	test_press_save();
 	test_edit_cancel();
+	test_edit_fields();
 	test_presets_panel();
 	test_readback_panel();
 	test_dim();
