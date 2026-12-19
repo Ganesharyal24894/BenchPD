@@ -293,6 +293,13 @@ void gfx_fill( gfx_t *g, uint8_t x, uint8_t y, uint8_t w, uint8_t h, bool on )
 	box( g, x, y, w, h, on ? OP_ON : OP_OFF );
 }
 
+void gfx_pixel( gfx_t *g, int x, int y, bool on )
+{
+	if ( (unsigned)x >= GFX_W || (unsigned)y >= GFX_H )
+		return;
+	put( g, y >> 3, x, (uint8_t)( 1u << ( y & 7 ) ), on ? OP_ON : OP_OFF );
+}
+
 void gfx_fill_round( gfx_t *g, uint8_t x, uint8_t y, uint8_t w, uint8_t h )
 {
 	box( g, x, y, w, h, OP_ON );

@@ -112,9 +112,12 @@ int main( void )
 	// stays on and the shell runs on the SDI terminal. Else the debug header
 	// is the UART and the shell runs there (one console per boot, D7). Read
 	// the switch (PA5) first, before anything can turn the SDI pins off.
-	bool service = board_service_mode();
+	// Developer Mode uses this read. The probe image forces SDI on after
+	// the read. The screen still follows the knob.
+	bool knobHeld = board_service_mode();
+	bool service = knobHeld;
 #ifdef ENCODER_PROBE
-	bool bootPressed = service; // what the normal image would use
+	bool bootPressed = knobHeld; // what the normal image would use
 	service = true; // the probe prints on the SDI terminal
 #endif
 
@@ -132,6 +135,7 @@ int main( void )
 	// The display and encoder init hold the CPU for some ms: do them before
 	// the PD PHY starts, so no PD message waits for them.
 	i2c_init();
+	led_init();
 	display_init( 0 );
 	encoder_init();
 	phy_init();
@@ -147,7 +151,7 @@ int main( void )
 	console_init();
 	uint32_t t0 = phy_now_ms();
 	keys_init( encoder_down(), encoder_count(), t0 ); // knob pressed at reset: no event
-	panel_init( t0 );
+	panel_init( t0, knobHeld );
 
 	out_printf( "pps-ctrl %s build %s\r\n", FW_VERSION, BUILD_DATE );
 	if ( PPS_V_FLOOR_MV > 0u )
@@ -165,10 +169,34 @@ int main( void )
 	out_puts( "Type help for the commands.\r\n" );
 
 	bool displayLine = false; // the display line is printed once
+	// One address per pass. INA228 (SLYS021A): 0x40-0x4F, manufacturer ID
+	// register 0x3E is 0x5449, device ID register 0x3F bits 15-4 are 0x228.
+	uint8_t scanAddr = 0;
+	bool inaFound = false;
+	uint32_t ledPs = 0;
+	uint32_t ledPps = 0;
+	uint8_t ledScan = SCR_NONE;
 	while ( 1 )
 	{
 		uint32_t now = phy_now_ms();
 		pe_step( &s_pe, now ); // PD first
+		// A finished command, not the PPS keep-alive: the charger sent
+		// PS_RDY, or it answered Get_PPS_Status.
+		if ( s_pe.c.psRdy != ledPs )
+		{
+			ledPs = s_pe.c.psRdy;
+			if ( s_pe.reqReason != REQ_KEEPALIVE )
+				led_ok();
+		}
+		if ( s_pe.c.ppsStRx != ledPps )
+		{
+			ledPps = s_pe.c.ppsStRx;
+			led_ok();
+		}
+		if ( s_pe.srcCapResult == SCR_CAPS && ledScan != SCR_CAPS )
+			led_ok();
+		ledScan = s_pe.srcCapResult;
+		led_step( now );
 		if ( service )
 			sdi_poll( console_rx_byte, out_take );
 		else
@@ -186,6 +214,44 @@ int main( void )
 		panel_step( now );
 		settings_step( now ); // at most one flash step, in a quiet PD time
 		display_set_dim( panel_dim() ); // D57
+		// Bus scan before the display chunk, so the two transfers do not overlap.
+		if ( scanAddr < 0x78u )
+		{
+			if ( scanAddr < 0x08u )
+			{
+				scanAddr = 0x08u;
+				out_puts( "I2C scan\r\n" );
+			}
+			uint8_t a = scanAddr++;
+			if ( i2c_write( a, 0, 0 ) )
+			{
+				if ( a < 0x40u || a > 0x4Fu )
+					out_printf( "I2C 0x%02x ack\r\n", (unsigned)a );
+				else
+				{
+					uint8_t b[2];
+					uint16_t mfg = 0, dev = 0;
+					bool ok = i2c_read( a, 0x3Eu, b, 2 );
+					if ( ok )
+						mfg = (uint16_t)( ( (uint16_t)b[0] << 8 ) | b[1] );
+					bool dok = ok && i2c_read( a, 0x3Fu, b, 2 );
+					if ( dok )
+						dev = (uint16_t)( ( (uint16_t)b[0] << 8 ) | b[1] );
+					if ( dok && mfg == 0x5449u && ( dev >> 4 ) == 0x228u )
+					{
+						inaFound = true;
+						out_printf( "I2C 0x%02x INA228 dev=%04x\r\n", (unsigned)a, (unsigned)dev );
+					}
+					else if ( dok )
+						out_printf( "I2C 0x%02x ack mfg=%04x dev=%04x\r\n", (unsigned)a, (unsigned)mfg,
+							(unsigned)dev );
+					else
+						out_printf( "I2C 0x%02x ack id unread\r\n", (unsigned)a );
+				}
+			}
+			if ( scanAddr == 0x78u && !inaFound )
+				out_puts( "INA228 not found\r\n" );
+		}
 		display_poll( panel_gfx(), now ); // one chunk at most, last
 		// The display can answer some ms after the start: print the result when
 		// it answers, or after the short retries.

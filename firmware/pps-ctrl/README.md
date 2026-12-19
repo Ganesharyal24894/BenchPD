@@ -100,6 +100,13 @@ has its own pull-ups, connect them to 3.3 V, not to 5 V (the pin limit is
 VDD + 0.3 V). With no display, the firmware works as before and looks for
 the display again: each 50 ms in the first second, then each 2 s.
 
+At start the display draws the BenchPD badge for 2.1 s, then the home
+screen. Hold the knob while power comes on for a developer start. The
+display then draws the badge, then Developer Mode for 1 s, then home. SDI
+stays on for that boot. A turn or a press during the badge or Developer
+Mode does nothing. The 5 s menu-hide time and the 60 s dim time start when
+home appears. The drawing does not delay the PD start or the 5 V request.
+
 Encoder (a hold is 0.7 s and acts at 0.7 s, not at the release):
 - Home: one click right = next menu item, left = previous item (Scan
   charger, Set V/I, Limits, Presets, Readback); both wrap. Press = open
@@ -111,9 +118,11 @@ Encoder (a hold is 0.7 s and acts at 0.7 s, not at the release):
 - Set V/I and Limits: press on a value = edit it (the value shows in a
   white box). In edit mode, one click = 100 mV or 50 mA up (right) or down
   (left), with no acceleration. Press = save at once. With no press, the
-  value is saved 2 s after the last click. Hold = cancel: nothing is sent
-  or saved and the old value shows again. A Set V/I value that ends at its
-  start value sends nothing. A save sends only the edited value. The other
+  value is sent 3 s after the last click. On Set V/I, a bar above the range
+  line fills for those 3 s when the new value will be sent. Hold = cancel:
+  nothing is sent or saved and the old value shows again. A Set V/I value
+  that ends at its start value sends nothing and shows no bar. A save sends
+  only the edited value. The other
   one is the value in force at that time, so a `set`, `5v` or preset during
   the edit stays. If the new voltage does not allow the present current, the
   current goes down.

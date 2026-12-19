@@ -117,3 +117,53 @@ bool i2c_write( uint8_t addr7, const uint8_t *data, uint8_t n )
 	stop();
 	return ok;
 }
+
+// One byte from the device. ack is the bit this master sends after it.
+static bool get( uint8_t *b, bool ack )
+{
+	uint8_t v = 0;
+	sda_release();
+	for ( int i = 7; i >= 0; i-- )
+	{
+		half();
+		if ( !scl_release() )
+			return false;
+		half();
+		if ( sda_read() )
+			v = (uint8_t)( v | ( 1u << i ) );
+		scl_low();
+	}
+	if ( ack )
+		sda_low();
+	else
+		sda_release();
+	half();
+	if ( !scl_release() )
+		return false;
+	half();
+	scl_low();
+	sda_release();
+	half();
+	*b = v;
+	return true;
+}
+
+bool i2c_read( uint8_t addr7, uint8_t reg, uint8_t *data, uint8_t n )
+{
+	if ( !n || !data )
+		return false;
+	if ( !start() )
+	{
+		stop();
+		return false;
+	}
+	bool ok = put( (uint8_t)( addr7 << 1 ) ) && put( reg );
+	if ( ok )
+		ok = start(); // repeated start
+	if ( ok )
+		ok = put( (uint8_t)( ( addr7 << 1 ) | 1u ) );
+	for ( uint8_t i = 0; i < n && ok; i++ )
+		ok = get( &data[i], i + 1u < n );
+	stop();
+	return ok;
+}

@@ -17,14 +17,18 @@
 // Steps of Set V/I and Limits, and the save time (control panel D33).
 #define PANEL_STEP_MV 100u
 #define PANEL_STEP_MA 50u
-#define PANEL_SAVE_MS 2000u // an edit is saved this long after the last turn
+#define PANEL_SAVE_MS 3000u // Set V/I and Limits: sent this long after the last turn
 #define PANEL_RESCAN_MS 3000u // Scan charger: scan again this long after an answer
 #define PANEL_DIM_MS 60000u   // dim after this long with no key activity (D57)
 #define PANEL_ROW_MS 5000u    // home: the menu row hides after this long (D58)
 #define PANEL_TURN_GAP_MS 250u // a dropped turn ends after this long with no click (D64)
+#define PANEL_SPLASH_MS 2100u // badge, from panel_init; then home or Developer Mode
+#define PANEL_DEV_MS 1000u    // Developer Mode after the badge, only if the knob was held
 
-// Call after ctl_init().
-void panel_init( uint32_t now );
+// Call after ctl_init(). knobHeld is true when the knob was held at power-up.
+// That draws Developer Mode after the badge. A later force of service mode
+// does not draw it.
+void panel_init( uint32_t now, bool knobHeld );
 
 // One event of the encoder (keys_step()).
 void panel_key( const key_ev_t *ev, uint32_t now );

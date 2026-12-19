@@ -142,18 +142,41 @@ uint8_t ctl_readback_user_count( void )
 	return s_rbUser;
 }
 
-bool ctl_readback_fresh( uint32_t now, uint32_t *mv, uint16_t *ma, bool *cl )
+bool ctl_readback_meas( uint32_t now, uint32_t *mv, bool *vOk, uint16_t *ma, bool *iOk, bool *cl )
 {
 	const pe_t *pe = s_pe;
+	*vOk = false;
+	*iOk = false;
 	// The last data of this boot (ppsStHave), not the last result: the
 	// digits stay while the next check is open.
 	if ( !pe->ppsStHave || pe->active.kind != CT_PPS || pe->ppsStRdo != pe->active.rdo ||
-		(uint32_t)( now - pe->ppsStMs ) > CTL_RB_FRESH_MS || pe->ppsSt.vRaw == PPS_ST_V_NONE ||
-		pe->ppsSt.iRaw == PPS_ST_I_NONE )
+		(uint32_t)( now - pe->ppsStMs ) > CTL_RB_FRESH_MS )
 		return false;
-	*mv = (uint32_t)pe->ppsSt.vRaw * 20u; // up to 1310.68 V: no uint16_t
-	*ma = (uint16_t)( pe->ppsSt.iRaw * 50u );
+	bool v = pe->ppsSt.vRaw != PPS_ST_V_NONE;
+	bool i = pe->ppsSt.iRaw != PPS_ST_I_NONE;
+	if ( !v && !i )
+		return false;
+	if ( v )
+		*mv = (uint32_t)pe->ppsSt.vRaw * 20u; // up to 1310.68 V: no uint16_t
+	if ( i )
+		*ma = (uint16_t)( pe->ppsSt.iRaw * 50u );
+	*vOk = v;
+	*iOk = i;
 	*cl = PPS_ST_OMF( pe->ppsSt.flags ) != 0;
+	return true;
+}
+
+bool ctl_readback_fresh( uint32_t now, uint32_t *mv, uint16_t *ma, bool *cl )
+{
+	bool vOk, iOk;
+	uint32_t mvT;
+	uint16_t maT;
+	bool clT;
+	if ( !ctl_readback_meas( now, &mvT, &vOk, &maT, &iOk, &clT ) || !vOk || !iOk )
+		return false;
+	*mv = mvT;
+	*ma = maT;
+	*cl = clT;
 	return true;
 }
 

@@ -15,18 +15,46 @@ uint32_t board_take_reset_flags( void )
 
 bool board_service_mode( void )
 {
-	RCC->APB2PCENR |= RCC_APB2Periph_GPIOA;
-	funDigitalWrite( PA5, FUN_HIGH ); // OUTDR 1: pull-up
-	funPinMode( PA5, GPIO_CFGLR_IN_PUPD );
-	// Only a pin that stays low is a pressed knob: a pin that the pull-up
-	// still charges must not look pressed.
-	for ( int i = 0; i < 50; i++ )
-	{
-		Delay_Ms( 1 );
-		if ( funDigitalRead( PA5 ) )
-			return false;
-	}
+	// Forced pressed so every boot keeps SDI on. The first flash of this
+	// image still needs the knob. Later flashes do not.
 	return true;
+}
+
+// Two flashes: 80 ms on, 80 ms off, 80 ms on, then off.
+#define LED_ON_MS  80u
+#define LED_OFF_MS 80u
+
+static bool s_ledArm;
+static bool s_ledRun;
+static uint32_t s_ledT0;
+
+void led_init( void )
+{
+	RCC->APB2PCENR |= RCC_APB2Periph_GPIOB;
+	funPinMode( PB12, GPIO_CFGLR_OUT_10Mhz_PP );
+	funDigitalWrite( PB12, FUN_LOW );
+}
+
+void led_ok( void )
+{
+	s_ledArm = true;
+}
+
+void led_step( uint32_t now )
+{
+	if ( s_ledArm )
+	{
+		s_ledArm = false;
+		s_ledRun = true;
+		s_ledT0 = now;
+	}
+	if ( !s_ledRun )
+		return;
+	uint32_t e = now - s_ledT0;
+	bool on = e < LED_ON_MS || ( e >= LED_ON_MS + LED_OFF_MS && e < 2u * LED_ON_MS + LED_OFF_MS );
+	funDigitalWrite( PB12, on ? FUN_HIGH : FUN_LOW );
+	if ( e >= 2u * ( LED_ON_MS + LED_OFF_MS ) )
+		s_ledRun = false;
 }
 
 void board_debug_pins_to_uart( void )

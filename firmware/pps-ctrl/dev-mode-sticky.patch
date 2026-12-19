@@ -1,0 +1,48 @@
+From: BenchPD
+Subject: [PATCH] Treat the knob as held on every boot
+
+board_service_mode() returns true without reading PA5. Every boot keeps
+SDI on and shows the Developer Mode screen, as if the knob is pressed.
+The first flash of this image still needs the knob. Later flashes do not.
+The UART on the debug header does not come on while this stays in place.
+
+--- a/firmware/pps-ctrl/src/board/board.h
++++ b/firmware/pps-ctrl/src/board/board.h
+@@ -10,10 +10,9 @@
+ // boot. Call once, after SystemInit().
+ uint32_t board_take_reset_flags( void );
+ 
+-// Service mode (control panel D10, D67): read PA5 (encoder switch) with its
+-// pull-up. true: PA5 stays low for 50 ms at this reset (knob pressed), so
+-// SDI stays on for this boot. A high pin gives false after 1 ms. Call first
+-// in main(), after SystemInit(); it enables the GPIOA clock itself.
++// Service mode. Forced true: every boot behaves as if the knob is held, so
++// SDI stays on and the Developer Mode screen shows. Call first in main(),
++// after SystemInit().
+ bool board_service_mode( void );
+ 
+ // Normal mode only (control panel D11, D12): SDI off (AFIO_PCFR1 SW_CFG =
+--- a/firmware/pps-ctrl/src/board/board.c
++++ b/firmware/pps-ctrl/src/board/board.c
+@@ -15,18 +15,10 @@
+ 
+ bool board_service_mode( void )
+ {
+-	RCC->APB2PCENR |= RCC_APB2Periph_GPIOA;
+-	funDigitalWrite( PA5, FUN_HIGH ); // OUTDR 1: pull-up
+-	funPinMode( PA5, GPIO_CFGLR_IN_PUPD );
+-	// Only a pin that stays low is a pressed knob: a pin that the pull-up
+-	// still charges must not look pressed.
+-	for ( int i = 0; i < 50; i++ )
+-	{
+-		Delay_Ms( 1 );
+-		if ( funDigitalRead( PA5 ) )
+-			return false;
+-	}
+-	return true;
++	// Forced pressed so every boot keeps SDI on. The first flash of this
++	// image still needs the knob. Later flashes do not.
++	return true;
+ }
+ 
+ void board_debug_pins_to_uart( void )

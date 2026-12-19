@@ -98,6 +98,11 @@ void ctl_set_readback_show( bool on );
 #define CTL_RB_FRESH_MS 3000u
 bool ctl_readback_fresh( uint32_t now, uint32_t *mv, uint16_t *ma, bool *cl );
 
+// The same age and contract rules. One present field is enough. *vOk is
+// true when *mv is written; *iOk when *ma is written. Return false when
+// neither field is present. *cl is the OMF bit (current limit).
+bool ctl_readback_meas( uint32_t now, uint32_t *mv, bool *vOk, uint16_t *ma, bool *iOk, bool *cl );
+
 // A user check (panel Check, the switch turned on, shell "readback on" or
 // "readback check"): the count goes up; the panel starts a stopped home
 // poll again on a change (D56).

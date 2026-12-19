@@ -19,4 +19,8 @@ void i2c_init( void );
 // SCL does not go high (no pull-up, no module). n = 0: address probe.
 bool i2c_write( uint8_t addr7, const uint8_t *data, uint8_t n );
 
+// Write the register pointer, repeated start, then read n bytes. The last
+// byte is NACKed. Return false on a NACK or a stuck SCL.
+bool i2c_read( uint8_t addr7, uint8_t reg, uint8_t *data, uint8_t n );
+
 #endif

@@ -8,28 +8,38 @@
 //   column the state (status word, contract voltage, contract current),
 //   a 1 px rule and the effective range (2 lines); the L tag when the
 //   user limits cut the range; one menu row "< item >" at the bottom.
-// - Set V/I and Limits (navigation model A, D32): a list with a pointer.
-//   A press edits the focused value in a rounded white box; the next
-//   press saves it at once, and so do 2 s with no turn (D33, D63). A hold
-//   cancels the edit (D63). In the list a hold goes home.
-// - Scan charger: rounded inverted heading, then one row per PDO with a
-//   pointer on the focused row, 5 rows, a scroll bar for more (D45); or a
-//   centred status text. While the screen is open it scans again 3 s
+// - Set V/I (navigation model A, D32): two values. A press edits the
+//   focused value in a rounded white box; the next press saves it at once,
+//   and so do 3 s with no turn when the value would be sent (D33, D63).
+//   A bar above the range line fills during those 3 s. The same value
+//   sends nothing and shows no bar. A hold cancels the edit (D63).
+//   In the list a hold goes home.
+// - Limits, Scan charger, Presets and Readback: a heading, then at most
+//   3 rows at y 12, 30 and 48. Each row is 16 px, 2x text. The focused
+//   row is white with dark text. A list of more than 3 items scrolls and
+//   draws a thumb; the text stops before the thumb. An edited Limits
+//   value sits in a dark rounded box on the white row.
+// - Scan charger: one row per PDO, or a centred status text. A press on
+//   a row does nothing. While the screen is open it scans again 3 s
 //   after each answer or time-out (owner); a later scan updates the list
 //   in place and a failed later scan keeps the last list.
-// - Presets (canvas version 1797184179-5a20, D51-D53): a list of 10
-//   slots (the focused row 18 px with a 2x V, 5 rows, a scroll bar), then
-//   an action list (Use, Save) with the slot text and the value that Save
-//   stores, or a refusal text.
-// - Readback (D54-D56): "Show on home" and "Check", then the result of
-//   the last check. On home, with "Show on home" on, a check each 1 s and
-//   the measured V and I with an M (or CL) tag when the charger gives them.
+// - Presets (D51-D53): 10 slots, then an action list (Use, Save) with the
+//   slot text and the value that Save stores, or a refusal text.
+// - Readback (D54-D56): opening the screen starts one Get_PPS_Status.
+//   "Show on home" shows when the charger gives a voltage or a current.
+//   Not_Supported, or a reply with neither, shows "No V/I measurement"
+//   and no "Show on home" row. On home, with "Show on home" on, a check
+//   each 1 s. A present measured field replaces that set point. The
+//   missing field stays the set point. M (or CL) marks a measured field.
 // - Dim (D57): panel_dim() after 60 s with no turn or press; the first
 //   turn or press while dimmed only wakes.
 // - Full-screen home (D58, canvas home-full-*): 5 s after the last turn or
 //   press on home the menu row hides; home then uses all 64 rows with
 //   11x27 digits. The first turn or press while it is hidden only shows
 //   the row.
+// - Splash: the badge, then home. A knob held at power-up adds Developer
+//   Mode after the badge. Keys in the splash do nothing. The row time and
+//   the dim time start when home appears.
 // Encoder (D62, owner): one click right = next item or row (down), one
 // click left = previous item or row (up); both wrap. Edit mode: right =
 // one step up, left = one step down. Press = open, edit, switch, run or
@@ -37,7 +47,8 @@
 //
 // Redraw (D28): the panel builds a screen model on each pass. Only when
 // the model changes, it draws the full screen into a back buffer, then
-// gfx_sync() copies the changed bytes into the front buffer.
+// gfx_sync() copies the changed bytes into the front buffer. While a
+// splash stroke moves, the mark changes about each 40 ms. Then it stays.
 
 #include <stdbool.h>
 #include <string.h>
@@ -56,6 +67,27 @@
 #define SCR_PRESETS 4
 #define SCR_PRE_ACT 5
 #define SCR_READBACK 6
+#define SCR_SPLASH 7
+
+// Splash times from panel_init. The badge outline, jacks, holes and name
+// use these starts. The badge is complete at BADGE_DONE_MS and stays to
+// PANEL_SPLASH_MS.
+#define OUT_MS 500
+#define JACK1_AT 460
+#define JACK2_AT 620
+#define HOLE1_AT 860
+#define HOLE2_AT 940
+#define NAME_AT 1060
+#define NAME_LEN_MS 460
+#define BADGE_DONE_MS ( NAME_AT + NAME_LEN_MS )
+#define JACK_LEN_MS 260
+#define HOLE_LEN_MS 140
+#define FRAME_MS 40
+#define RING6_N 72
+#define RING2_N 28
+#define PHASE_BADGE 1
+#define PHASE_DEV 2
+#define OUTLINE_N( w, h ) ( 2 * ( w ) + 2 * ( h ) - 12 )
 
 #define SCAN_ASK     0 // ctl_scan() not accepted yet (BUSY: try again)
 #define SCAN_WAIT    1 // accepted: show srcCapResult
@@ -76,24 +108,27 @@
 #define H_YR      30 // home: range lines (y, y + 9)
 #define S_YV      1  // Set V/I: V row
 #define S_YI      24 // Set V/I: I row
-#define MENU_Y    56 // home menu row, hints
-#define SCAN_Y0   18 // first list row
-#define SCAN_ROWS 5  // list rows that show
-#define SCAN_TX   6  // x of the list text
+#define MENU_Y    56 // home menu row; Set V/I range line
+#define SETVI_BAR_X 8
+#define SETVI_BAR_Y 50
+#define SETVI_BAR_W 112
+#define SETVI_BAR_H 4
+#define LIST_N    4  // list rows that show
+#define LIST_Y0   12 // y of row 0; then 26, 40 and 54
+#define LIST_RH   8  // 5x7 cell
+#define LIST_PITCH 14 // cell plus a 6 px gap
+#define LIST_X    6  // text, to the right of the arrow
+#define THUMB_X   125 // thumb column; text stops before this
 #define THUMB_MIN 6  // scroll bar thumb, lowest height
+#define SCAN_ROWS LIST_N
 #define LIM_ROWS  4  // Limits: switch, min V, max V, max I
-#define PRE_ROWS  5  // Presets list: rows that show (1 focused + 4)
-#define PRE_TRACK 48 // Presets scroll bar track, from y 11
+#define PRE_ROWS  LIST_N
 
 // Preset refusal texts (D52), one table as s_msgText.
 static const char *const s_preText[] = { "", "slot is empty", "outside user limits", "charger cannot do it",
 	"charger has no PPS", "no charger yet" };
 #define PRE_TEXT_MS 3000u // a refusal text shows this long (or to the next turn or press)
 #define RB_POLL_MS  1000u // home poll: 1 s after the end of the last check (D56)
-
-// A PDO row never wraps: a list row holds 19 characters, (124 - 6) / 6
-// (D30).
-_Static_assert( VIEW_MAX <= 19, "a scan row must fit in one list line" );
 
 // Scan status texts (model msg 1-4).
 static const char *const s_msgText[] = { "", "scanning", "no answer", "not supported", "waiting" };
@@ -107,6 +142,7 @@ static void setvi_open( uint32_t now );
 static void limits_open( uint32_t now );
 static void presets_open( uint32_t now );
 static void readback_open( uint32_t now );
+static void rb_ask( void );
 
 typedef struct
 {
@@ -144,6 +180,7 @@ typedef struct
 	uint8_t full;   // home: the menu row is hidden: full layout (D58)
 	uint8_t slot;   // Presets action list: slot
 	uint8_t show;   // Readback: "Show on home" on
+	uint8_t nomeas; // Readback: no V or I in the reply
 	uint8_t nres;   // Readback: result lines
 	uint16_t na;    // Presets list: n/a flag of each slot (bit k)
 	uint8_t msg;    // scan: status text (0: the list shows)
@@ -163,6 +200,9 @@ typedef struct
 	char info[VIEW_MAX + 1];  // Presets action list: slot text
 	char bottom[24];          // Presets action list: "now ..." or a refusal text
 	char res[3][VIEW_MAX + 1]; // Readback: result lines
+	uint8_t phase;             // splash: 0 none, PHASE_BADGE, PHASE_DEV
+	uint16_t mark;             // badge: the draw time in ms
+	uint8_t setBar;            // Set V/I: 0 hidden, else 1 + filled px
 } model_t;
 
 static gfx_t s_front; // what the display shows
@@ -198,6 +238,7 @@ static pps_user_t s_lim;     // Limits: values in edit
 
 static uint8_t s_scan;  // SCAN_*
 static uint8_t s_first; // scan: first row that shows
+static uint8_t s_lFirst; // Limits: first row that shows
 static bool s_scanWait;    // our Get_Source_Cap is open (SCR_WAIT)
 static uint8_t s_scanLast; // SCR_* of the last scan of this open that ended
 static bool s_haveList;    // a scan of this open gave capabilities
@@ -218,11 +259,15 @@ static int s_rbPrev;         // ctl_readback_result() in the last pass
 static uint32_t s_rbEndMs;   // end of the last check
 static uint32_t s_rbCaps;    // capsRx: new capabilities restart the poll
 static uint8_t s_rbUser;     // ctl_readback_user_count(): a user check restarts it
+static bool s_rbNoVi;        // the Readback screen had no V and no I
 
 static uint32_t s_rowMs;     // home: last key activity or entry (D58)
 static bool s_rowHidden;     // home: the menu row is hidden (full layout)
 static uint32_t s_actMs;     // last key activity or wake event (D57)
 static bool s_dim;
+static uint32_t s_t0;        // panel_init time: the splash starts here
+static bool s_knob;          // the knob was held at power-up
+static bool s_home;          // the splash is over and home may show
 static uint32_t s_hrSeen;    // hardResetRx + hardResetTx seen
 static uint32_t s_rejSeen;   // reject count seen
 static int s_resSeen;        // s_lastResult seen
@@ -493,6 +538,16 @@ static void limits_open( uint32_t now )
 {
 	(void)now;
 	list_open( SCR_LIMITS );
+	s_lFirst = 0;
+}
+
+// The focused Limits row stays on screen.
+static void lim_scroll( void )
+{
+	if ( s_focus > s_lFirst + LIST_N - 1u )
+		s_lFirst = (uint8_t)( s_focus - ( LIST_N - 1u ) );
+	if ( s_focus < s_lFirst )
+		s_lFirst = s_focus;
 }
 
 static void presets_open( uint32_t now )
@@ -508,6 +563,8 @@ static void readback_open( uint32_t now )
 	(void)now;
 	s_screen = SCR_READBACK;
 	s_focus = 0;
+	s_rbNoVi = false; // open on "Show on home" when that row is present
+	rb_ask(); // one Get_PPS_Status, the same path as Check
 }
 
 // Presets list scroll (D51, as D45): the focused slot always shows.
@@ -556,6 +613,19 @@ static void use_step( uint32_t now )
 	}
 }
 
+// Not_Supported, or PPS_Status data with neither voltage nor current.
+// A time-out is not this case.
+static bool rb_no_vi( void )
+{
+	int res = ctl_readback_result();
+	if ( res == CTL_RB_NOT_SUP )
+		return true;
+	if ( res != CTL_RB_DATA )
+		return false;
+	const pd_pps_status_t *st = &ctl_pe()->ppsSt;
+	return st->vRaw == PPS_ST_V_NONE && st->iRaw == PPS_ST_I_NONE;
+}
+
 // Readback (D54, D56): the end of each check, the check from the Readback
 // screen, the home poll.
 static void rb_step( uint32_t now )
@@ -591,6 +661,19 @@ static void rb_step( uint32_t now )
 		res = ctl_readback_result();
 	}
 	s_rbPrev = res;
+	// A reply with no V and no I leaves only Check. A later reading that
+	// has a value puts the focus back on Check, not on "Show on home".
+	if ( s_screen == SCR_READBACK )
+	{
+		bool no = rb_no_vi();
+		if ( s_rbNoVi && !no && s_focus == 0 )
+			s_focus = 1;
+		if ( no )
+			s_focus = 0;
+		else if ( s_focus > 1u )
+			s_focus = 1;
+		s_rbNoVi = no;
+	}
 }
 
 // A manual check (Readback screen): the home poll may start again.
@@ -690,7 +773,16 @@ static void edit_start( uint32_t now )
 	s_edit = true;
 }
 
-// Edit end, a press or 2 s after the last turn: save, back to list mode.
+// The open Set V/I value differs from the value at edit entry, so a save
+// sends a Request. The same value sends nothing (D34).
+static bool setvi_sends( void )
+{
+	if ( !s_edit || s_screen != SCR_SETVI )
+		return false;
+	return s_focus == 0 ? s_mv != s_startMv : s_ma != s_startMa;
+}
+
+// Edit end, a press or the idle time after the last turn: save, back to list mode.
 static void edit_save( void )
 {
 	s_edit = false;
@@ -768,7 +860,11 @@ static void key_list( const key_ev_t *ev, uint32_t now )
 		return;
 	}
 	if ( ev->kind == KEV_TURN )
+	{
 		s_focus = wrap_step( s_focus, s_screen == SCR_SETVI ? 2u : LIM_ROWS, ev->steps );
+		if ( s_screen == SCR_LIMITS )
+			lim_scroll();
+	}
 	else if ( ev->kind == KEV_LONG )
 	{
 		// Leaving Limits after a failed flash write: try the save again.
@@ -836,15 +932,19 @@ static void key_pre_act( const key_ev_t *ev, uint32_t now )
 	pre_scroll();
 }
 
-// Readback menu (D56): turn = row, press on row 1 = the switch (on also
-// starts a check), on row 2 = one check; hold = home.
+// Readback menu: turn = row. Press on "Show on home" switches it (on also
+// starts a check). Press on Check starts one check. Hold = home. With no
+// measurement the only row is Check.
 static void key_readback( const key_ev_t *ev )
 {
+	uint8_t n = rb_no_vi() ? 1u : 2u;
+	if ( s_focus >= n )
+		s_focus = 0;
 	if ( ev->kind == KEV_TURN )
-		s_focus = wrap_step( s_focus, 2, ev->steps );
+		s_focus = wrap_step( s_focus, n, ev->steps );
 	else if ( ev->kind == KEV_LONG )
 		s_screen = SCR_HOME;
-	else if ( s_focus == 0 )
+	else if ( !rb_no_vi() && s_focus == 0 )
 	{
 		bool on = !ctl_readback_show();
 		ctl_set_readback_show( on );
@@ -870,8 +970,35 @@ static void key_scan( const key_ev_t *ev )
 	scan_clamp( n );
 }
 
+// End of the splash. Developer Mode is only for a knob held at power-up.
+static uint32_t splash_ms( void )
+{
+	return s_knob ? PANEL_SPLASH_MS + PANEL_DEV_MS : PANEL_SPLASH_MS;
+}
+
+// Home is on the screen from this time. The row timer and the dim timer
+// start here, not at panel_init.
+static void home_enter( uint32_t now )
+{
+	if ( s_home )
+		return;
+	s_home = true;
+	s_screen = SCR_HOME;
+	s_actMs = now;
+	s_rowMs = now;
+	s_dim = false;
+	s_rowHidden = false;
+}
+
 void panel_key( const key_ev_t *ev, uint32_t now )
 {
+	if ( !s_home )
+	{
+		// The badge and Developer Mode drop the event. It is not kept.
+		if ( (uint32_t)( now - s_t0 ) < splash_ms() )
+			return;
+		home_enter( now );
+	}
 	s_actMs = now; // key activity (D57, D58)
 	s_rowMs = now;
 	bool wake = s_dim || s_rowHidden;
@@ -1021,75 +1148,154 @@ static void draw_home( gfx_t *g, const model_t *m )
 	}
 }
 
-// Presets list (render.c presets_list()).
+// y of list row i (0..2).
+static uint8_t list_y( uint8_t i )
+{
+	return (uint8_t)( LIST_Y0 + (uint16_t)i * LIST_PITCH );
+}
+
+// 5x7 text that stops before maxX. A character that would cross maxX is not drawn.
+static void text_fit( gfx_t *g, uint8_t x, uint8_t y, const char *s, uint8_t maxX )
+{
+	char b[28];
+	uint8_t n = 0;
+	uint8_t cx = x;
+	while ( s[n] && n + 1u < sizeof b )
+	{
+		if ( (uint16_t)cx + 6u > maxX )
+			break;
+		b[n] = s[n];
+		n++;
+		cx = (uint8_t)( cx + 6u );
+	}
+	b[n] = 0;
+	if ( n )
+		gfx_text( g, x, y, b, true );
+}
+
+// Add s to d when the whole field fits before maxX. Return false when it does not.
+static bool fit_add( char *d, uint8_t *n, uint8_t cap, const char *s, uint8_t x, uint8_t maxX )
+{
+	uint8_t len = (uint8_t)strlen( s );
+	if ( (uint16_t)*n + len >= cap )
+		return false;
+	if ( (uint16_t)x + ( (uint16_t)*n + len ) * 6u > maxX )
+		return false;
+	memcpy( d + *n, s, len );
+	*n = (uint8_t)( *n + len );
+	d[*n] = 0;
+	return true;
+}
+
+// x of a right-aligned value. The ink ends 3 px before maxX so the edit
+// box (2 px margin) stays before the thumb.
+static uint8_t val_x( const char *val, uint8_t maxX )
+{
+	uint8_t iw = (uint8_t)( gfx_text_w( val ) - 1u );
+	uint8_t end = (uint8_t)( maxX - 3u );
+	return (uint8_t)( end - iw + 1u );
+}
+
+// Arrow on the focused row. The tip sits on the text row.
+static void row_arrow( gfx_t *g, uint8_t y )
+{
+	gfx_pointer( g, 0, (uint8_t)( y + 3u ) );
+}
+
+// One list row. Focus is the arrow. The row itself stays dark.
+static void row_text( gfx_t *g, uint8_t y, const char *s, bool focus, uint8_t maxX )
+{
+	text_fit( g, LIST_X, y, s, maxX );
+	if ( focus )
+		row_arrow( g, y );
+}
+
+// Label on the left, value on the right. A value open for edit is dark
+// text in a white rounded box. The arrow stays.
+static void row_pair( gfx_t *g, uint8_t y, const char *lab, const char *val, bool focus, bool edit, uint8_t maxX )
+{
+	uint8_t vx = val_x( val, maxX );
+	text_fit( g, LIST_X, y, lab, vx );
+	if ( focus )
+		row_arrow( g, y );
+	if ( edit )
+	{
+		uint8_t iw = (uint8_t)( gfx_text_w( val ) - 1u );
+		gfx_fill_round( g, (uint8_t)( vx - 2u ), (uint8_t)( y - 1u ), (uint8_t)( iw + 4u ), 10 );
+		gfx_text( g, vx, y, val, false );
+	}
+	else
+		gfx_text( g, vx, y, val, true );
+}
+
+// Thumb for a list of more than LIST_N items. Track covers the rows.
+static void draw_thumb( gfx_t *g, uint8_t n, uint8_t first, uint8_t vis )
+{
+	if ( vis == 0 || vis >= n )
+		return;
+	const uint8_t track = (uint8_t)( LIST_PITCH * ( LIST_N - 1u ) + LIST_RH );
+	for ( uint8_t y = 0; y < track; y = (uint8_t)( y + 2u ) )
+		gfx_fill( g, 126, (uint8_t)( LIST_Y0 + y ), 1, 1, true );
+	uint8_t th = (uint8_t)( (uint16_t)track * vis / n );
+	if ( th < THUMB_MIN )
+		th = THUMB_MIN;
+	uint8_t ty = (uint8_t)( LIST_Y0 + (uint16_t)( track - th ) * first / ( n - vis ) );
+	gfx_fill( g, THUMB_X, ty, 3, th, true );
+}
+
+// Slot text that fits before maxX: number, voltage, then current and n/a
+// when the whole field fits.
+static void preset_line( char *d, uint8_t cap, uint8_t k, const preset_t *p, bool na, uint8_t maxX )
+{
+	char num[4], v[VIEW_MAX + 1], a[VIEW_MAX + 2];
+	uint8_t n = 0;
+	d[0] = 0;
+	if ( k + 1u >= 10u )
+	{
+		num[0] = '1';
+		num[1] = '0';
+		num[2] = 0;
+	}
+	else
+	{
+		num[0] = (char)( '1' + k );
+		num[1] = 0;
+	}
+	if ( p->mv )
+		view_volts( p->mv, v );
+	else
+		strcpy( v, "--" );
+	(void)fit_add( d, &n, cap, num, LIST_X, maxX );
+	(void)fit_add( d, &n, cap, " ", LIST_X, maxX );
+	(void)fit_add( d, &n, cap, v, LIST_X, maxX );
+	if ( p->mv )
+	{
+		a[0] = ' ';
+		view_amps( p->ma, a + 1 );
+		(void)fit_add( d, &n, cap, a, LIST_X, maxX );
+	}
+	if ( na )
+		(void)fit_add( d, &n, cap, " n/a", LIST_X, maxX );
+}
+
+// Presets list. 10 slots, 3 rows, a thumb.
 static void draw_presets( gfx_t *g, const model_t *m )
 {
 	heading( g, "Presets" );
-	uint8_t y = 11, vis = 0;
-	for ( uint8_t k = m->first; k < PRESET_N; k++ )
+	uint8_t vis = 0;
+	for ( uint8_t i = 0; i < LIST_N && m->first + i < PRESET_N; i++ )
 	{
-		char no[4], v[VIEW_MAX + 1], i[VIEW_MAX + 1];
-		no[0] = k + 1u >= 10u ? '1' : (char)( '1' + k );
-		no[1] = k + 1u >= 10u ? '0' : 0;
-		no[2] = 0;
-		const preset_t *p = &m->pre[k];
-		if ( p->mv )
-			view_volts( p->mv, v );
-		else
-			strcpy( v, "--" );
-		view_amps( p->ma, i );
-		bool na = ( m->na >> k ) & 1u;
-		uint8_t h = k == m->focus ? 18u : 8u;
-		if ( y + h - 1u > GFX_H - 1u )
-			break;
-		uint8_t nx = (uint8_t)( 16u - ink_w( no ) + 1u );
-		if ( k == m->focus )
-		{
-			gfx_pointer( g, 0, (uint8_t)( y + 8u ) );
-			gfx_text( g, nx, (uint8_t)( y + 5u ), no, true );
-			gfx_text2( g, 20, (uint8_t)( y + 2u ), v, true );
-			if ( p->mv )
-				gfx_text( g, 93, (uint8_t)( y + 2u ), i, true );
-			if ( na )
-				gfx_text( g, 93, (uint8_t)( y + 10u ), "n/a", true );
-			y = (uint8_t)( y + 19u );
-		}
-		else
-		{
-			gfx_text( g, nx, y, no, true );
-			gfx_text( g, (uint8_t)( 59u - ink_w( v ) + 1u ), y, v, true );
-			if ( p->mv )
-				gfx_text( g, 66, y, i, true );
-			if ( na )
-				gfx_text( g, 102, y, "n/a", true );
-			y = (uint8_t)( y + 8u );
-		}
+		uint8_t k = (uint8_t)( m->first + i );
+		char line[28];
+		preset_line( line, (uint8_t)sizeof line, k, &m->pre[k], ( m->na >> k ) & 1u, THUMB_X );
+		row_text( g, list_y( i ), line, k == m->focus, THUMB_X );
 		vis++;
 	}
-	for ( uint8_t t = 0; t < PRE_TRACK; t += 2u )
-		gfx_fill( g, 126, (uint8_t)( 11u + t ), 1, 1, true );
-	uint8_t th = (uint8_t)( PRE_TRACK * vis / PRESET_N );
-	if ( th < THUMB_MIN )
-		th = THUMB_MIN;
-	uint8_t ty = (uint8_t)( 11u + ( PRE_TRACK - th ) * m->first / ( PRESET_N - vis ) );
-	gfx_fill( g, 125, ty, 3, th, true );
+	draw_thumb( g, PRESET_N, m->first, vis );
 }
 
-// Two rows from y with the focused row 18 px at 2x (render.c
-// presets_actions() and readback_menu() "Check"); return the next y.
-static uint8_t act_row( gfx_t *g, uint8_t y, const char *t, bool focus, uint8_t gap )
-{
-	if ( focus )
-	{
-		gfx_pointer( g, 0, (uint8_t)( y + 8u ) );
-		gfx_text2( g, 6, (uint8_t)( y + 2u ), t, true );
-		return (uint8_t)( y + 19u );
-	}
-	gfx_text( g, 6, y, t, true );
-	return (uint8_t)( y + gap );
-}
-
-// Presets action list (render.c presets_actions()).
+// Presets action list. The slot line stays under the heading. Use and
+// Save are normal rows with the arrow.
 static void draw_pre_act( gfx_t *g, const model_t *m )
 {
 	char head[12] = "Preset ";
@@ -1098,37 +1304,48 @@ static void draw_pre_act( gfx_t *g, const model_t *m )
 	head[9] = 0;
 	heading( g, head );
 	gfx_text( g, centre_ink( m->info ), 12, m->info, true );
-	uint8_t y = act_row( g, 22, "Use", m->focus == 0, 8 );
-	(void)act_row( g, y, "Save", m->focus == 1, 8 );
+	row_text( g, 24, "Use", m->focus == 0, GFX_W );
+	row_text( g, 34, "Save", m->focus == 1, GFX_W );
 	gfx_text( g, centre_ink( m->bottom ), 55, m->bottom, true );
 }
 
-// Readback menu (render.c readback_menu()).
+// Result lines under the rows, 9 px pitch, centred when they fit.
+static void draw_results( gfx_t *g, const model_t *m, uint8_t y0 )
+{
+	if ( m->nres == 0 )
+		return;
+	uint8_t block = (uint8_t)( 9u * ( m->nres - 1u ) + 7u );
+	uint8_t room = (uint8_t)( GFX_H - y0 );
+	uint8_t ry = y0;
+	if ( block <= room )
+		ry = (uint8_t)( y0 + ( room - block ) / 2u );
+	for ( uint8_t k = 0; k < m->nres; k++, ry = (uint8_t)( ry + 9u ) )
+		gfx_text( g, centre_ink( m->res[k] ), ry, m->res[k], true );
+}
+
+// Readback. "Show on home" is absent when the charger gives no V and no I.
+// Check stays. The sentence is 5x7, under the heading.
 static void draw_readback( gfx_t *g, const model_t *m )
 {
 	heading( g, "Readback" );
-	const char *show = m->show ? "on" : "off";
-	uint8_t y = 11;
-	if ( m->focus == 0 )
+	uint8_t checkY;
+	bool checkFocus;
+	if ( m->nomeas )
 	{
-		gfx_pointer( g, 0, (uint8_t)( y + 8u ) );
-		gfx_text( g, 6, (uint8_t)( y + 5u ), "Show on home", true );
-		uint8_t iw = (uint8_t)( gfx_text2_w( show ) - 2u );
-		gfx_text2( g, (uint8_t)( 124u - iw + 1u ), (uint8_t)( y + 2u ), show, true );
-		y = (uint8_t)( y + 19u );
+		const char *t = "No V/I measurement";
+		gfx_text( g, centre_ink( t ), 12, t, true );
+		// Row 1, not row 2: three result lines then stay on the screen.
+		checkY = list_y( 1 );
+		checkFocus = true;
 	}
 	else
 	{
-		gfx_text( g, 6, y, "Show on home", true );
-		gfx_text( g, (uint8_t)( 124u - ink_w( show ) + 1u ), y, show, true );
-		y = (uint8_t)( y + 8u );
+		row_pair( g, list_y( 0 ), "Show on home", m->show ? "on" : "off", m->focus == 0, false, GFX_W );
+		checkY = list_y( 1 );
+		checkFocus = m->focus == 1;
 	}
-	y = act_row( g, y, "Check", m->focus == 1, 9 );
-	// The result lines, centred in the free rows, 9 px pitch.
-	uint8_t block = (uint8_t)( 9u * ( m->nres - 1u ) + 7u );
-	uint8_t ry = (uint8_t)( y + ( GFX_H - y - block ) / 2u );
-	for ( uint8_t k = 0; k < m->nres; k++, ry = (uint8_t)( ry + 9u ) )
-		gfx_text( g, centre_ink( m->res[k] ), ry, m->res[k], true );
+	row_text( g, checkY, "Check", checkFocus, GFX_W );
+	draw_results( g, m, (uint8_t)( checkY + LIST_RH + 2u ) );
 }
 
 static void draw_setvi( gfx_t *g, const model_t *m )
@@ -1152,9 +1369,17 @@ static void draw_setvi( gfx_t *g, const model_t *m )
 		gfx_seg7( g, AX, yy[k], val[k], !boxed );
 	}
 	gfx_text( g, 80, 8, "Set V/I", true );
-	gfx_text( g, centre_ink( m->line ), 48, m->line, true );
-	const char *hint = m->edit ? "saves after 2 s" : "press: edit";
-	gfx_text( g, centre_ink( hint ), MENU_Y, hint, true );
+	gfx_text( g, centre_ink( m->line ), MENU_Y, m->line, true );
+	if ( m->setBar )
+	{
+		gfx_fill( g, SETVI_BAR_X, SETVI_BAR_Y, SETVI_BAR_W, 1, true );
+		gfx_fill( g, SETVI_BAR_X, (uint8_t)( SETVI_BAR_Y + SETVI_BAR_H - 1u ), SETVI_BAR_W, 1, true );
+		gfx_fill( g, SETVI_BAR_X, SETVI_BAR_Y, 1, SETVI_BAR_H, true );
+		gfx_fill( g, (uint8_t)( SETVI_BAR_X + SETVI_BAR_W - 1u ), SETVI_BAR_Y, 1, SETVI_BAR_H, true );
+		if ( m->setBar > 1u )
+			gfx_fill( g, (uint8_t)( SETVI_BAR_X + 1u ), (uint8_t)( SETVI_BAR_Y + 1u ),
+				(uint8_t)( m->setBar - 1u ), (uint8_t)( SETVI_BAR_H - 2u ), true );
+	}
 }
 
 static void draw_limits( gfx_t *g, const model_t *m )
@@ -1166,32 +1391,15 @@ static void draw_limits( gfx_t *g, const model_t *m )
 	view_volts( m->lim.minMv, val[1] );
 	view_volts( m->lim.maxMv, val[2] );
 	view_amps( m->lim.maxMa, val[3] );
-	uint8_t y = 11;
-	for ( uint8_t k = 0; k < LIM_ROWS; k++ )
+	uint8_t vis = 0;
+	for ( uint8_t i = 0; i < LIST_N && m->first + i < LIM_ROWS; i++ )
 	{
-		if ( k == m->focus )
-		{
-			// Focused row: 18 px, value at 2x right-aligned (ink ends at
-			// x 124), then 1 px gap.
-			uint8_t iw = (uint8_t)( gfx_text2_w( val[k] ) - 2u );
-			uint8_t vx = (uint8_t)( 124u - iw + 1u );
-			if ( m->edit )
-				gfx_fill_round( g, (uint8_t)( vx - 2u ), (uint8_t)( y + 1u ), (uint8_t)( iw + 4u ), 16 );
-			else
-				gfx_pointer( g, 0, (uint8_t)( y + 8u ) );
-			gfx_text( g, 6, (uint8_t)( y + 5u ), lab[k], true );
-			gfx_text2( g, vx, (uint8_t)( y + 2u ), val[k], !m->edit );
-			y = (uint8_t)( y + 19u );
-		}
-		else
-		{
-			gfx_text( g, 6, y, lab[k], true );
-			uint8_t iw = (uint8_t)( gfx_text_w( val[k] ) - 1u );
-			gfx_text( g, (uint8_t)( 124u - iw + 1u ), y, val[k], true );
-			y = (uint8_t)( y + 8u );
-		}
+		uint8_t k = (uint8_t)( m->first + i );
+		bool focus = k == m->focus;
+		row_pair( g, list_y( i ), lab[k], val[k], focus, focus && m->edit, THUMB_X );
+		vis++;
 	}
-	gfx_text( g, centre_ink( m->line ), 55, m->line, true );
+	draw_thumb( g, LIM_ROWS, m->first, vis );
 }
 
 static void draw_scan( gfx_t *g, const model_t *m )
@@ -1205,28 +1413,15 @@ static void draw_scan( gfx_t *g, const model_t *m )
 		return;
 	}
 	char t[VIEW_MAX + 1];
+	uint8_t maxX = m->nrow > LIST_N ? THUMB_X : GFX_W;
 	uint8_t vis = 0;
-	for ( uint8_t k = 0; k < SCAN_ROWS && m->first + k < m->nrow; k++ )
+	for ( uint8_t i = 0; i < LIST_N && m->first + i < m->nrow; i++ )
 	{
-		uint8_t y = (uint8_t)( SCAN_Y0 + 8u * k );
-		if ( m->first + k == m->focus )
-			gfx_pointer( g, 0, (uint8_t)( y + 3u ) );
-		view_pdo( m->pdo[m->first + k], t );
-		gfx_text( g, SCAN_TX, y, t, true );
+		view_pdo( m->pdo[m->first + i], t );
+		row_text( g, list_y( i ), t, m->first + i == m->focus, maxX );
 		vis++;
 	}
-	if ( vis < m->nrow )
-	{
-		// Dashed track (1 px on, 1 px off), then the solid thumb.
-		const uint8_t track = 8u * SCAN_ROWS;
-		for ( uint8_t y = 0; y < track; y += 2u )
-			gfx_fill( g, 126, (uint8_t)( SCAN_Y0 + y ), 1, 1, true );
-		uint8_t th = (uint8_t)( track * vis / m->nrow );
-		if ( th < THUMB_MIN )
-			th = THUMB_MIN;
-		uint8_t ty = (uint8_t)( SCAN_Y0 + ( track - th ) * m->first / ( m->nrow - vis ) );
-		gfx_fill( g, 125, ty, 3, th, true );
-	}
+	draw_thumb( g, m->nrow, m->first, vis );
 }
 
 // L tag rule (D39): limits on and the effective range differs from the
@@ -1245,10 +1440,154 @@ static bool limit_tag( void )
 	return !e.any || e.minMv != c.minMv || e.maxMv != c.maxMv || e.maxMa != c.maxMa;
 }
 
+// ------------------------------------------------------------ splash
+
+// round(steps * clamp(num / den, 0, 1)). Half goes up. den is even.
+static int splash_n( int num, int den, int steps )
+{
+	if ( num <= 0 )
+		return 0;
+	if ( num >= den )
+		return steps;
+	return ( steps * num + den / 2 ) / den;
+}
+
+// Draw time of the badge. While a stroke moves, the time steps by FRAME_MS.
+// From BADGE_DONE_MS the badge is complete and the time stays.
+static uint16_t badge_mark( uint32_t elapsed )
+{
+	if ( elapsed >= BADGE_DONE_MS )
+		return BADGE_DONE_MS;
+	return (uint16_t)( elapsed / FRAME_MS * FRAME_MS );
+}
+
+// Rounded outline. The order is the splash reference: top edge, top-right
+// corner, right edge, bottom-right corner, bottom edge, bottom-left
+// corner, left edge, top-left corner. n is the count of points to draw.
+static void splash_outline( gfx_t *g, int x, int y, int w, int h, int n )
+{
+	if ( n <= 0 )
+		return;
+	int x1 = x + w - 1;
+	int y1 = y + h - 1;
+	for ( int i = x + 2; i <= x1 - 2; i++ )
+	{
+		gfx_pixel( g, i, y, true );
+		if ( --n == 0 )
+			return;
+	}
+	gfx_pixel( g, x1 - 1, y + 1, true );
+	if ( --n == 0 )
+		return;
+	for ( int i = y + 2; i <= y1 - 2; i++ )
+	{
+		gfx_pixel( g, x1, i, true );
+		if ( --n == 0 )
+			return;
+	}
+	gfx_pixel( g, x1 - 1, y1 - 1, true );
+	if ( --n == 0 )
+		return;
+	for ( int i = x1 - 2; i >= x + 2; i-- )
+	{
+		gfx_pixel( g, i, y1, true );
+		if ( --n == 0 )
+			return;
+	}
+	gfx_pixel( g, x + 1, y1 - 1, true );
+	if ( --n == 0 )
+		return;
+	for ( int i = y1 - 2; i >= y + 2; i-- )
+	{
+		gfx_pixel( g, x, i, true );
+		if ( --n == 0 )
+			return;
+	}
+	gfx_pixel( g, x + 1, y + 1, true );
+}
+
+// One circle, dx then dy. The first point is the top. The order is clockwise.
+// Radius 6: 72 points. Radius 2: 28 points. Same points as the splash reference.
+static const int8_t s_ring6[] = {
+	0, -6, 1, -6, 1, -6, 2, -6, 2, -6, 3, -5, 3, -5, 3, -5, 4, -5, 4, -4, 5, -4, 5, -3,
+	5, -3, 5, -3, 6, -2, 6, -2, 6, -1, 6, -1, 6, 0, 6, 1, 6, 1, 6, 2, 6, 2, 5, 3, 5, 3,
+	5, 3, 5, 4, 4, 4, 4, 5, 3, 5, 3, 5, 3, 5, 2, 6, 2, 6, 1, 6, 1, 6, 0, 6, -1, 6, -1, 6,
+	-2, 6, -2, 6, -3, 5, -3, 5, -3, 5, -4, 5, -4, 4, -5, 4, -5, 3, -5, 3, -5, 3, -6, 2, -6, 2,
+	-6, 1, -6, 1, -6, 0, -6, -1, -6, -1, -6, -2, -6, -2, -5, -3, -5, -3, -5, -3, -5, -4, -4, -4,
+	-4, -5, -3, -5, -3, -5, -3, -5, -2, -6, -2, -6, -1, -6, -1, -6
+};
+static const int8_t s_ring2[] = {
+	0, -2, 0, -2, 1, -2, 1, -2, 2, -1, 2, -1, 2, 0, 2, 0, 2, 0, 2, 1, 2, 1, 1, 2, 1, 2,
+	0, 2, 0, 2, 0, 2, -1, 2, -1, 2, -2, 1, -2, 1, -2, 0, -2, 0, -2, 0, -2, -1, -2, -1, -1, -2,
+	-1, -2, 0, -2
+};
+
+_Static_assert( sizeof s_ring6 == RING6_N * 2, "jack circle" );
+_Static_assert( sizeof s_ring2 == RING2_N * 2, "hole circle" );
+_Static_assert( OUTLINE_N( 108, 52 ) == 308, "badge outline" );
+_Static_assert( BADGE_DONE_MS == 1520, "badge complete time" );
+
+static void splash_ring( gfx_t *g, int cx, int cy, const int8_t *pts, int n )
+{
+	for ( int i = 0; i < n; i++ )
+		gfx_pixel( g, cx + pts[2 * i], cy + pts[2 * i + 1], true );
+}
+
+// BenchPD at 2x, y 34, centred. shown is the width from the left, in pixels.
+static void splash_name( gfx_t *g, int shown )
+{
+	const char *name = "BenchPD";
+	uint8_t w = gfx_text2_w( name );
+	uint8_t x = (uint8_t)( ( GFX_W - w ) / 2u );
+	if ( shown <= 0 )
+		return;
+	if ( shown > (int)w )
+		shown = (int)w;
+	gfx_text2( g, x, 34, name, true );
+	if ( shown < (int)w )
+		gfx_fill( g, (uint8_t)( x + shown ), 34, (uint8_t)( w - shown ), 16, false );
+}
+
+static void splash_centre( gfx_t *g, const char *s, uint8_t y )
+{
+	uint8_t w = gfx_text2_w( s );
+	gfx_text2( g, (uint8_t)( ( GFX_W - w ) / 2u ), y, s, true );
+}
+
+// The badge at draw time t (ms from panel_init).
+static void draw_badge( gfx_t *g, uint16_t t )
+{
+	splash_outline( g, 10, 6, 108, 52, splash_n( (int)t, OUT_MS, OUTLINE_N( 108, 52 ) ) );
+	splash_ring( g, 52, 20, s_ring6, splash_n( (int)t - JACK1_AT, JACK_LEN_MS, RING6_N ) );
+	splash_ring( g, 76, 20, s_ring6, splash_n( (int)t - JACK2_AT, JACK_LEN_MS, RING6_N ) );
+	splash_ring( g, 52, 20, s_ring2, splash_n( (int)t - HOLE1_AT, HOLE_LEN_MS, RING2_N ) );
+	splash_ring( g, 76, 20, s_ring2, splash_n( (int)t - HOLE2_AT, HOLE_LEN_MS, RING2_N ) );
+	splash_name( g, splash_n( (int)t - NAME_AT, NAME_LEN_MS, gfx_text2_w( "BenchPD" ) ) );
+}
+
+// Developer at y 12 and Mode at y 36, both at 2x and centred.
+static void draw_dev( gfx_t *g )
+{
+	splash_centre( g, "Developer", 12 );
+	splash_centre( g, "Mode", 36 );
+}
+
 // The model of the screen now.
 static void build( model_t *m, uint32_t now )
 {
 	memset( m, 0, sizeof( *m ) ); // padding too: models compare with memcmp()
+	if ( !s_home )
+	{
+		uint32_t e = (uint32_t)( now - s_t0 );
+		if ( e < PANEL_SPLASH_MS )
+		{
+			m->phase = PHASE_BADGE;
+			m->mark = badge_mark( e );
+		}
+		else
+			m->phase = PHASE_DEV;
+		return;
+	}
 	m->screen = s_screen;
 	const pe_t *pe = ctl_pe();
 	if ( s_screen == SCR_PRESETS )
@@ -1283,6 +1622,7 @@ static void build( model_t *m, uint32_t now )
 	{
 		m->focus = s_focus;
 		m->show = ctl_readback_show();
+		m->nomeas = rb_no_vi();
 		m->nres = view_check( ctl_readback_result(), &pe->ppsSt, pe->ppsStClSeen, m->res );
 		return;
 	}
@@ -1299,7 +1639,9 @@ static void build( model_t *m, uint32_t now )
 	}
 	if ( s_screen == SCR_LIMITS )
 	{
+		lim_scroll();
 		m->focus = s_focus;
+		m->first = s_lFirst;
 		m->edit = s_edit;
 		m->lim = s_edit ? s_lim : *ctl_user_limits();
 		view_charger_line( pe->pdo, pe->npdo, m->line );
@@ -1314,19 +1656,32 @@ static void build( model_t *m, uint32_t now )
 		m->focus = s_focus;
 		m->edit = s_edit;
 		view_range_line( &r, m->line );
+		if ( setvi_sends() && !keys_any_down() )
+		{
+			uint32_t e = (uint32_t)( now - s_saveMs );
+			if ( e > PANEL_SAVE_MS )
+				e = PANEL_SAVE_MS;
+			// 4 px steps, so the bar does not redraw on every pass.
+			uint32_t px = ( e * ( SETVI_BAR_W - 2u ) ) / PANEL_SAVE_MS;
+			px &= ~3u;
+			m->setBar = (uint8_t)( 1u + px );
+		}
 		return;
 	}
 	m->cursor = s_cursor;
 	m->full = s_rowHidden;
 	m->tag = limit_tag();
-	// Measured digits (D56): "Show on home" on and fresh V and I data.
+	// Measured digits: "Show on home" on and a fresh voltage or current.
+	// The missing field stays the set point copied above.
 	uint32_t mmv;
 	uint16_t mma;
-	bool cl;
-	if ( ctl_readback_show() && ctl_readback_fresh( now, &mmv, &mma, &cl ) )
+	bool vOk, iOk, cl;
+	if ( ctl_readback_show() && ctl_readback_meas( now, &mmv, &vOk, &mma, &iOk, &cl ) )
 	{
-		m->mv = mmv > 65535u ? 65535u : (uint16_t)mmv; // the display text stops at 65.53 V
-		m->ma = mma;
+		if ( vOk )
+			m->mv = mmv > 65535u ? 65535u : (uint16_t)mmv; // the display text stops at 65.53 V
+		if ( iOk )
+			m->ma = mma;
 		m->mtag = cl ? 2u : 1u;
 	}
 	view_range( &r, m->r1, m->r2 );
@@ -1335,11 +1690,14 @@ static void build( model_t *m, uint32_t now )
 
 // ------------------------------------------------------------ API
 
-void panel_init( uint32_t now )
+void panel_init( uint32_t now, bool knobHeld )
 {
 	gfx_init( &s_front );
 	s_drawnValid = false;
-	s_screen = SCR_HOME;
+	s_screen = SCR_SPLASH;
+	s_t0 = now;
+	s_knob = knobHeld;
+	s_home = false;
 	s_cursor = 0;
 	s_focus = 0;
 	s_edit = false;
@@ -1352,6 +1710,7 @@ void panel_init( uint32_t now )
 	s_lastResult = PE_REQ_OK;
 	s_scan = SCAN_ASK;
 	s_first = 0;
+	s_lFirst = 0;
 	s_pFirst = 0;
 	s_preMsg = 0;
 	s_usePending = false;
@@ -1362,9 +1721,10 @@ void panel_init( uint32_t now )
 	s_rbEndMs = now - RB_POLL_MS;
 	s_rbCaps = ctl_pe()->c.capsRx;
 	s_rbUser = ctl_readback_user_count();
+	s_rbNoVi = false;
 	s_actMs = now;
 	s_dim = false;
-	s_rowMs = now; // at boot the row shows, then hides after 5 s
+	s_rowMs = now; // home_enter() starts the 5 s when home appears
 	s_rowHidden = false;
 	s_hrSeen = ctl_pe()->c.hardResetRx + ctl_pe()->c.hardResetTx;
 	s_rejSeen = ctl_pe()->c.reject;
@@ -1419,19 +1779,24 @@ static void dim_step( uint32_t now, bool down )
 
 void panel_step( uint32_t now )
 {
+	if ( !s_home && (uint32_t)( now - s_t0 ) >= splash_ms() )
+		home_enter( now );
 	// Save timer (D33): it restarts when the switch goes up and never ends
-	// while the switch is down.
+	// while the switch is down. During the splash the timers do not run.
 	bool down = keys_any_down();
-	dim_step( now, down );
-	row_step( now, down );
-	if ( !down )
-		s_dropPress = false;
-	if ( s_edit )
+	if ( s_home )
 	{
-		if ( s_wasDown && !down )
-			s_saveMs = now;
-		if ( !down && (uint32_t)( now - s_saveMs ) >= PANEL_SAVE_MS )
-			edit_save();
+		dim_step( now, down );
+		row_step( now, down );
+		if ( !down )
+			s_dropPress = false;
+		if ( s_edit )
+		{
+			if ( s_wasDown && !down )
+				s_saveMs = now;
+			if ( !down && (uint32_t)( now - s_saveMs ) >= PANEL_SAVE_MS )
+				edit_save();
+		}
 	}
 	s_wasDown = down;
 
@@ -1450,7 +1815,11 @@ void panel_step( uint32_t now )
 	if ( s_drawnValid && memcmp( &m, &s_drawn, sizeof( m ) ) == 0 )
 		return; // no change: no drawing
 	gfx_clear( &s_back ); // 4 bytes at a time
-	if ( m.screen == SCR_SETVI )
+	if ( m.phase == PHASE_BADGE )
+		draw_badge( &s_back, m.mark );
+	else if ( m.phase == PHASE_DEV )
+		draw_dev( &s_back );
+	else if ( m.screen == SCR_SETVI )
 		draw_setvi( &s_back, &m );
 	else if ( m.screen == SCR_LIMITS )
 		draw_limits( &s_back, &m );

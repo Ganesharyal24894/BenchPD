@@ -20,6 +20,11 @@ changed: setvi-a-list-v, setvi-a-list-i, setvi-a-start-5v,
 setvi-a-worst-21v (each with its -f0 twin), setvi-a-no-pps,
 setvi-a-limited. The canvas version above still has the old text.
 
+The Set V/I frames (setvi-a-*) are drawn by the firmware now. The range
+line is the bottom row. There is no save hint. A changed value draws a
+bar above that line; the golden frames are the list and the unchanged
+edit, so they have no bar. Do not copy these frames back from the canvas.
+
 Commands:
   make -C firmware/hwtest/uimock
     (./render out out-golden: canvas frames in out/, golden-only frames

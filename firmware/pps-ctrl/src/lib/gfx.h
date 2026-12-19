@@ -65,6 +65,9 @@ uint8_t gfx_seg7_w( const char *s ); // sum of the advances
 // Set (on) or clear a box of w x h pixels at (x, y).
 void gfx_fill( gfx_t *g, uint8_t x, uint8_t y, uint8_t w, uint8_t h, bool on );
 
+// Set or clear one pixel. A pixel outside the screen is cut.
+void gfx_pixel( gfx_t *g, int x, int y, bool on );
+
 // Set a box with radius-2 corners: 3 pixels stay off at each corner.
 void gfx_fill_round( gfx_t *g, uint8_t x, uint8_t y, uint8_t w, uint8_t h );
 
