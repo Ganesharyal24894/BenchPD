@@ -292,13 +292,19 @@ static void test_policy_messages( void )
 	stub_rx( (uint16_t)( 0x8000u | ( 1u << 12 ) | ( 4u << 9 ) | 0x01a0u | 0x01u ), 1, &ext );
 	step();
 	CHECK( pd_is_ctrl( last_tx()->header, PD_CTRL_NOT_SUPPORTED ) );
-	// Alert and Ping: no reply.
+	// Alert, Ping and BIST: no reply. GotoMin in Ready: Soft_Reset.
 	int n = stub_ntx;
 	uint32_t ado = 0x02000000u;
 	stub_rx( (uint16_t)( ( 1u << 12 ) | ( 5u << 9 ) | 0x01a0u | PD_DATA_ALERT ), 1, &ado );
 	stub_rx_ctrl( PD_CTRL_PING );
+	uint32_t bist = 0;
+	stub_rx( (uint16_t)( ( 1u << 12 ) | ( 6u << 9 ) | 0x01a0u | PD_DATA_BIST ), 1, &bist );
 	step();
-	CHECK( stub_ntx == n );
+	CHECK( stub_ntx == n && s_pe.state == PE_READY );
+	stub_rx_ctrl( PD_CTRL_GOTOMIN );
+	step();
+	CHECK( pd_is_ctrl( last_tx()->header, PD_CTRL_SOFT_RESET ) );
+	bring_up();
 	// Unexpected Accept in Ready -> Soft_Reset (PD32 Table 7.1).
 	stub_rx_ctrl( PD_CTRL_ACCEPT );
 	step();
@@ -337,10 +343,28 @@ static void test_policy_messages( void )
 	stub_hardResets = 1;
 	step();
 	CHECK( s_pe.state == PE_WAIT_CAPS && s_pe.active.kind == CT_NONE && s_pe.target.kind == CT_FIXED );
+	CHECK( s_pe.target.mv == 0 && s_pe.target.ma == 0 && s_pe.pinPos == 0 );
 	CHECK( s_pe.c.hardResetRx == 1 );
 	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
 	step();
 	CHECK( last_tx()->header == 0x1082u && last_tx()->obj[0] == 0x1104B12Cu );
+
+	// The same after a fixed profile above 5 V: the old voltage is not kept.
+	bring_up();
+	{
+		uint16_t mv, ma;
+		pd_sel_t sel;
+		CHECK( pe_request_row( &s_pe, 2, &mv, &ma, &sel ) == PE_REQ_OK && mv == 12000 );
+	}
+	step();
+	accept_and_ready();
+	CHECK( s_pe.active.mv == 12000 && s_pe.pinPos == 3 );
+	stub_hardResets = 1;
+	step();
+	CHECK( s_pe.target.mv == 0 && s_pe.pinPos == 0 && s_pe.active.kind == CT_NONE );
+	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
+	step();
+	CHECK( last_tx()->obj[0] == 0x1104B12Cu );
 
 	// Unexpected message during the power transition -> Hard Reset.
 	bring_up();
@@ -2003,6 +2027,186 @@ static void test_review_4d_sink( void )
 	(void)take_text();
 }
 
+// Fresh caps, then Accept and PS_RDY when a Request went out.
+static void caps_ready( const uint32_t *pdo, uint8_t n, uint16_t hdr )
+{
+	give_caps( pdo, n, hdr );
+	step();
+	if ( s_pe.state == PE_WAIT_ACCEPT )
+		accept_and_ready();
+}
+
+static int row_ask( uint8_t index, uint16_t *mv, uint16_t *ma, pd_sel_t *sel )
+{
+	return pe_request_row( &s_pe, index, mv, ma, sel );
+}
+
+// Scan-row requests and the limit cut. One case per state.
+static void test_row_states( void )
+{
+	pd_sel_t sel;
+	uint16_t mv, ma;
+	uint16_t ppsLow = PPS_V_FLOOR_MV > 3300u ? (uint16_t)PPS_V_FLOOR_MV : 3300u;
+	const uint32_t f5 = 0x0001912cu;       // fixed 5.00 V 3.00 A
+	const uint32_t f9 = 0x0002d12cu;       // fixed 9.00 V 3.00 A
+	const uint32_t f9half = 0x0002d032u;   // fixed 9.00 V 0.50 A
+	const uint32_t f9zero = 0x0002d000u;   // fixed 9.00 V 0 A
+	const uint32_t pps11 = 0xc0dc2137u;    // PPS 3.30-11.0 V 2.75 A
+	const uint32_t ppsLowI = 0xc0dc210au;  // PPS 3.30-11.0 V 0.50 A
+
+	// Limits off: the 3.3-5.9 V row is its minimum and 3.00 A. The
+	// 3.3-11 V row is its minimum and 2.75 A, on that profile, not 5 V.
+	bring_up();
+	CHECK( row_ask( 3, &mv, &ma, &sel ) == PE_REQ_OK );
+	CHECK( s_pe.target.kind == CT_PPS && s_pe.target.pos == 4 && mv == ppsLow && ma == 3000 );
+	step();
+	CHECK( row_ask( 4, &mv, &ma, &sel ) == PE_REQ_BUSY ); // negotiation in progress
+	CHECK( mv == 0 && ma == 0 && s_pe.target.pos == 4 && s_pe.target.ma == 3000 );
+	accept_and_ready();
+	CHECK( s_pe.active.pos == 4 && s_pe.active.mv == ppsLow && s_pe.active.ma == 3000 );
+	CHECK( row_ask( 4, &mv, &ma, &sel ) == PE_REQ_OK );
+	CHECK( s_pe.target.kind == CT_PPS && s_pe.target.pos == 5 && mv == ppsLow && ma == 2750 );
+	CHECK( mv != 5000 );
+	step();
+	CHECK( last_tx()->obj[0] == pd_rdo_pps( 5, ppsLow, 2750 ) );
+
+	// Already that contract: no Request.
+	accept_and_ready();
+	int n = stub_ntx;
+	CHECK( row_ask( 4, &mv, &ma, &sel ) == PE_REQ_SAME && mv == ppsLow && ma == 2750 );
+	step();
+	CHECK( stub_ntx == n && !s_pe.targetPending );
+
+	// The charger Rejects 3.3 V. The contract returns to fixed 5 V.
+	bring_up();
+	CHECK( row_ask( 4, &mv, &ma, &sel ) == PE_REQ_OK && mv == ppsLow );
+	step();
+	stub_rx_ctrl( PD_CTRL_REJECT );
+	step();
+	CHECK( s_pe.active.kind == CT_FIXED && s_pe.active.mv == 5000 && s_pe.active.ma == 3000 );
+	CHECK( s_pe.target.kind == CT_FIXED && !s_pe.targetPending );
+
+	// Wait: the same PPS request goes again, not fixed 5 V.
+	bring_up();
+	CHECK( row_ask( 4, &mv, &ma, &sel ) == PE_REQ_OK );
+	step();
+	stub_rx_ctrl( PD_CTRL_WAIT );
+	step();
+	CHECK( s_pe.targetPending && s_pe.target.kind == CT_PPS && s_pe.target.mv == ppsLow );
+	stub_now += T_SINK_REQUEST_MS;
+	step();
+	CHECK( last_tx()->obj[0] == pd_rdo_pps( 5, ppsLow, 2750 ) );
+	accept_and_ready();
+
+	// A later scan keeps this APDO. It does not move to the 5.9 V profile.
+	n = stub_ntx;
+	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
+	step();
+	CHECK( last_tx()->obj[0] == pd_rdo_pps( 5, ppsLow, 2750 ) && s_pe.pinPos == 5 );
+	accept_and_ready();
+	CHECK( s_pe.active.pos == 5 && s_pe.active.mv == ppsLow );
+
+	// Fixed 9 V and 12 V use the listed voltage and current.
+	bring_up();
+	CHECK( row_ask( 1, &mv, &ma, &sel ) == PE_REQ_OK && mv == 9000 && ma == 3000 && s_pe.target.pos == 2 );
+	step();
+	accept_and_ready();
+	CHECK( row_ask( 2, &mv, &ma, &sel ) == PE_REQ_OK && mv == 12000 && ma == 2500 && s_pe.target.pos == 3 );
+
+	// Limits on. Outside the wall: no Request, the contract stays.
+	// On the wall: the row is sent.
+	bring_up();
+	limits( true, 5000, 9000, 2500 );
+	CHECK( row_ask( 2, &mv, &ma, &sel ) == PE_REQ_REFUSED && sel.result == SEL_LIMIT );
+	CHECK( mv == 12000 && ma == 2500 && !s_pe.targetPending && s_pe.active.mv == 5000 );
+	CHECK( row_ask( 4, &mv, &ma, &sel ) == PE_REQ_REFUSED && sel.result == SEL_LIMIT && mv == ppsLow );
+	CHECK( row_ask( 1, &mv, &ma, &sel ) == PE_REQ_REFUSED && sel.result == SEL_LIMIT && ma == 3000 );
+	CHECK( !s_pe.targetPending && s_pe.active.mv == 5000 );
+
+	bring_up();
+	limits( true, 9000, 9000, 3000 );
+	CHECK( row_ask( 1, &mv, &ma, &sel ) == PE_REQ_OK && mv == 9000 && ma == 3000 );
+	step();
+	CHECK( row_ask( 2, &mv, &ma, &sel ) == PE_REQ_BUSY && s_pe.target.mv == 9000 );
+	accept_and_ready();
+	limits( true, 9000, 12000, 2500 );
+	CHECK( s_pe.active.kind == CT_FIXED && s_pe.active.mv == 9000 && !s_pe.targetPending ); // inside: no cut
+	CHECK( row_ask( 2, &mv, &ma, &sel ) == PE_REQ_OK && mv == 12000 && ma == 2500 ); // current equal to max I
+
+	bring_up();
+	limits( true, 5000, 21000, 2499 );
+	CHECK( row_ask( 2, &mv, &ma, &sel ) == PE_REQ_REFUSED && sel.result == SEL_LIMIT && ma == 2500 );
+	CHECK( !s_pe.targetPending && s_pe.active.mv == 5000 );
+
+	// No minimum current limit. A fixed 0.50 A row is sent. A PPS row
+	// below 1 A, a 0 A fixed row, a battery row and a variable row are not.
+	static const uint32_t odd[] = { f5, f9half, f9zero, ppsLowI, 0x40000000u, 0x80000000u };
+	bring_up();
+	caps_ready( odd, 6, BENCH_CAPS_HDR );
+	limits( true, 3300, 21000, 5000 );
+	CHECK( row_ask( 1, &mv, &ma, &sel ) == PE_REQ_OK && mv == 9000 && ma == 500 );
+	step();
+	accept_and_ready();
+	CHECK( row_ask( 2, &mv, &ma, &sel ) == PE_REQ_REFUSED && sel.result != SEL_LIMIT );
+	CHECK( row_ask( 3, &mv, &ma, &sel ) == PE_REQ_REFUSED && sel.result != SEL_LIMIT );
+	CHECK( row_ask( 4, &mv, &ma, &sel ) == PE_REQ_REFUSED && sel.result != SEL_LIMIT );
+	CHECK( row_ask( 5, &mv, &ma, &sel ) == PE_REQ_REFUSED && sel.result != SEL_LIMIT );
+	CHECK( row_ask( 9, &mv, &ma, &sel ) == PE_REQ_REFUSED );
+	CHECK( s_pe.active.ma == 500 && s_pe.active.kind == CT_FIXED );
+
+	// PD 2.0: a fixed row is sent, a PPS row is not.
+	static const uint32_t rev20[] = { f5, f9, pps11 };
+	bring_up();
+	caps_ready( rev20, 3, 0x1161u );
+	CHECK( s_pe.rev < PD_REV_30 );
+	CHECK( row_ask( 2, &mv, &ma, &sel ) == PE_REQ_REV20 && mv == ppsLow && ma == 2750 );
+	CHECK( !s_pe.targetPending && s_pe.active.mv == 5000 );
+	CHECK( row_ask( 1, &mv, &ma, &sel ) == PE_REQ_OK && mv == 9000 && ma == 3000 );
+
+	// A fixed profile above the new max is cut to that max. The current
+	// is cut when it does not fit. Fixed 5 V is not cut. A profile inside
+	// the new limits stays. Turning the limits off does not restore the
+	// old voltage.
+	bring_up();
+	CHECK( row_ask( 2, &mv, &ma, &sel ) == PE_REQ_OK );
+	step();
+	accept_and_ready();
+	limits( true, 4000, 9000, 2000 );
+	CHECK( s_pe.target.kind == CT_PPS && s_pe.target.mv == 9000 && s_pe.target.ma == 2000 && s_pe.pinPos == 0 );
+	step();
+	CHECK( last_tx()->obj[0] == pd_rdo_pps( 5, 9000, 2000 ) );
+	accept_and_ready();
+	n = stub_ntx;
+	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
+	step();
+	CHECK( last_tx()->obj[0] == pd_rdo_pps( 5, 9000, 2000 ) );
+	accept_and_ready();
+	limits( false, 4000, 9000, 2000 );
+	CHECK( s_pe.target.kind == CT_PPS && s_pe.target.mv == 9000 && s_pe.target.ma == 2000 && !s_pe.targetPending );
+
+	bring_up();
+	CHECK( row_ask( 1, &mv, &ma, &sel ) == PE_REQ_OK );
+	step();
+	accept_and_ready();
+	limits( true, 10000, 21000, 5000 );
+	CHECK( s_pe.target.kind == CT_PPS && s_pe.target.mv == 10000 && s_pe.target.ma == 2750 );
+	step();
+	CHECK( last_tx()->obj[0] == pd_rdo_pps( 5, 10000, 2750 ) );
+
+	bring_up();
+	limits( true, 9000, 21000, 5000 );
+	step();
+	CHECK( s_pe.target.kind == CT_FIXED && s_pe.target.pos == 1 && s_pe.target.mv == 5000 && !s_pe.targetPending );
+
+	bring_up();
+	CHECK( row_ask( 1, &mv, &ma, &sel ) == PE_REQ_OK );
+	step();
+	accept_and_ready();
+	limits( true, 5000, 12000, 5000 );
+	CHECK( s_pe.active.kind == CT_FIXED && s_pe.active.mv == 9000 && !s_pe.targetPending );
+	(void)take_text();
+}
+
 int main( void )
 {
 	test_policy_attach();
@@ -2019,6 +2223,7 @@ int main( void )
 	test_policy_caps_in_ready_discarded();
 	test_reduced_caps_once();
 	test_policy_limits();
+	test_row_states();
 	test_policy_flash_ok();
 	test_shell_limit();
 	test_review_caps_rules();

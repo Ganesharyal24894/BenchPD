@@ -256,6 +256,9 @@ static void to_default( pe_t *pe, uint32_t now )
 	pe->pending.kind = CT_NONE;
 	pe->target.kind = CT_FIXED;
 	pe->target.pos = 1;
+	pe->target.mv = 0;
+	pe->target.ma = 0;
+	pe->target.rdo = 0;
 	pe->targetPending = false;
 	pe->pinPos = 0;
 	pe->ngActive = false;
@@ -1058,10 +1061,10 @@ int pe_request_row( pe_t *pe, uint8_t index, uint16_t *mv, uint16_t *ma, pd_sel_
 	pd_contract_t c;
 	if ( !row_contract( pe, index, &c ) )
 		return PE_REQ_REFUSED;
-	if ( c.kind == CT_PPS && pe->rev < PD_REV_30 )
-		return PE_REQ_REV20;
 	*mv = c.mv;
 	*ma = c.ma;
+	if ( c.kind == CT_PPS && pe->rev < PD_REV_30 )
+		return PE_REQ_REV20;
 	if ( pe->user.on && ( c.mv < pe->user.minMv || c.mv > pe->user.maxMv || c.ma > pe->user.maxMa ) )
 	{
 		sel->result = SEL_LIMIT;

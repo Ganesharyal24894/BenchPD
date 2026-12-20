@@ -583,6 +583,16 @@ static void test_view( void )
 	// Fixed 5 V: the contract current is the PDO 1 maximum (3.00 A).
 	view_contract( &s_pe, PE_REQ_OK, a, b, c );
 	CHECK( strcmp( a, "5V fixed" ) == 0 && strcmp( b, "5.00V" ) == 0 && strcmp( c, "3.00A" ) == 0 );
+	pe_t fx = s_pe;
+	fx.active.mv = 9000;
+	view_contract( &fx, PE_REQ_OK, a, b, c );
+	CHECK( strcmp( a, "9V fixed" ) == 0 );
+	fx.active.mv = 12000;
+	view_contract( &fx, PE_REQ_OK, a, b, c );
+	CHECK( strcmp( a, "12V fixed" ) == 0 );
+	fx.active.mv = 5500;
+	view_contract( &fx, PE_REQ_OK, a, b, c );
+	CHECK( strcmp( a, "5.5V fixed" ) == 0 );
 	view_contract( &s_pe, PE_REQ_REFUSED, a, b, c );
 	CHECK( strcmp( a, "REFUSED" ) == 0 && strcmp( b, "5.00V" ) == 0 && strcmp( c, "3.00A" ) == 0 );
 	view_contract( &s_pe, PE_REQ_REV20, a, b, c );
@@ -1454,6 +1464,25 @@ static void test_home_menu( void )
 	panel_step( stub_now );
 	CHECK( home_v( "5.00V" ) && home_i( "1.00A" ) );
 	CHECK( state_is( "5V fixed", "5.00V", "3.00A" ) );
+	// seq 0 is ignored. A repeated seq is ignored. A negative current
+	// shows as 0.00 A. The next window replaces the digits.
+	stub_now += PANEL_METER_MS;
+	panel_meter( true, 0, 9000000u, 0 );
+	panel_step( stub_now );
+	CHECK( home_v( "5.00V" ) );
+	panel_meter( true, 3, 4000000u, -500000 );
+	panel_step( stub_now );
+	panel_meter( true, 3, 9000000u, 2000000 );
+	panel_step( stub_now + PANEL_METER_MS );
+	CHECK( home_v( "4.00V" ) && home_i( "0.00A" ) );
+	panel_meter( true, 4, 7000000u, 1500000 );
+	panel_step( stub_now + PANEL_METER_MS );
+	panel_meter( true, 5, 8000000u, 2500000 );
+	panel_step( stub_now + 2 * PANEL_METER_MS );
+	CHECK( home_v( "7.50V" ) && home_i( "2.00A" ) );
+	panel_meter( false, 0, 0, 0 );
+	panel_step( stub_now + 2 * PANEL_METER_MS );
+	CHECK( home_v( "5.00V" ) && home_i( "1.00A" ) );
 
 	// One menu row: right = next item through the 6 items of the test
 	// build, left = previous item, wrap.
@@ -2741,6 +2770,9 @@ static void test_readback_panel( void )
 	CHECK( view_check( CTL_RB_DATA, &ps, false, r ) == 3 && strcmp( r[0], "V: yes   I: no" ) == 0 );
 	CHECK( view_check( CTL_RB_NOT_CHECKED, &ps, false, r ) == 1 && strcmp( r[0], "not checked" ) == 0 );
 	CHECK( view_check( CTL_RB_CHECKING, &ps, false, r ) == 1 && strcmp( r[0], "checking..." ) == 0 );
+	CHECK( view_check( CTL_RB_NO_PPS, &ps, false, r ) == 1 && strcmp( r[0], "no PPS contract" ) == 0 );
+	CHECK( view_check( CTL_RB_TIMEOUT, &ps, false, r ) == 1 && strcmp( r[0], "no answer" ) == 0 );
+	CHECK( view_check( CTL_RB_NOT_SUP, &ps, false, r ) == 1 && strcmp( r[0], "not supported" ) == 0 );
 	g_rbm_result( ST_894 );
 	CHECK( !s_pe.ppsStClSeen );
 	press();
@@ -3551,6 +3583,106 @@ static void test_scan_pick( void )
 	(void)take_text();
 }
 
+// Notes, a row the charger refuses, and a row this firmware does not request.
+static void test_scan_notes( void )
+{
+	// A hold closes the note and goes home. The request already accepted
+	// by the policy still completes.
+	g_scan_own();
+	clicks( 1 );
+	press();
+	CHECK( scan_pop_is( "PD profile was set to", "9.00V / 3.00A" ) );
+	hold();
+	CHECK( on_home() );
+	pass();
+	accept_and_ready();
+	panel_step( stub_now );
+	CHECK( state_is( "9V fixed", "9.00V", "3.00A" ) && home_v( "9.00V" ) && home_i( "3.00A" ) );
+
+	// ok closes the note and does not send again.
+	g_scan_own();
+	clicks( 2 );
+	press();
+	pass();
+	accept_and_ready();
+	panel_step( stub_now );
+	int n = stub_ntx;
+	press();
+	pass();
+	CHECK( stub_ntx == n && scan_list_is( OWN_ROWS, 5, 2, 0 ) && s_pe.active.mv == 12000 );
+
+	// The charger Rejects the 3.3 V PPS request. The note stays until ok.
+	// Home is the previous fixed 5 V contract, not 3.3 V.
+	g_scan_own();
+	clicks( 4 );
+	press();
+	char vi[24];
+	snprintf( vi, sizeof vi, "%u.%02uV / 2.75A", (unsigned)( MIN_MV / 1000u ), (unsigned)( ( MIN_MV % 1000u ) / 10u ) );
+	CHECK( scan_pop_is( "PD profile was set to", vi ) );
+	pass();
+	stub_rx_ctrl( PD_CTRL_REJECT );
+	step();
+	panel_step( stub_now );
+	CHECK( scan_pop_is( "PD profile was set to", vi ) );
+	CHECK( s_pe.active.kind == CT_FIXED && s_pe.active.mv == 5000 && !s_pe.targetPending );
+	press();
+	hold();
+	CHECK( on_home() && state_is( "5V fixed", "5.00V", "3.00A" ) && home_v( "5.00V" ) && home_i( "1.00A" ) );
+
+	// A battery row is not requested. The note names that, and ok returns
+	// to the list.
+	uint32_t pdo[6];
+	for ( int i = 0; i < 5; i++ )
+		pdo[i] = BENCH_PDO[i];
+	pdo[5] = 0x40000000u;
+	g_scan_own();
+	give_caps( pdo, 6, BENCH_CAPS_HDR );
+	pass();
+	accept_and_ready();
+	panel_step( stub_now );
+	clicks( 5 );
+	n = stub_ntx;
+	press();
+	pass();
+	CHECK( scan_pop_is( "", "charger cannot do it" ) && stub_ntx == n && s_pe.active.mv == 5000 );
+	press();
+	CHECK( on_scan() && !on_home() );
+
+	// A Hard Reset drops a fixed profile above 5 V. Home shows the 5 V
+	// start value, then the new 5 V contract. The old 9 V does not remain.
+	g_scan_own();
+	clicks( 1 );
+	press();
+	pass();
+	accept_and_ready();
+	panel_step( stub_now );
+	hold();
+	CHECK( home_v( "9.00V" ) && home_i( "3.00A" ) );
+	stub_hardResets = 1;
+	pass();
+	CHECK( state_is( "waiting", "", "" ) && home_v( "5.00V" ) && home_i( "1.00A" ) );
+	give_caps( BENCH_PDO, 5, BENCH_CAPS_HDR );
+	pass();
+	accept_and_ready();
+	panel_step( stub_now );
+	CHECK( state_is( "5V fixed", "5.00V", "3.00A" ) && home_v( "5.00V" ) && home_i( "1.00A" ) );
+	(void)take_text();
+}
+
+// Readback with no PPS contract: the screen says so and sends nothing.
+static void test_readback_fixed( void )
+{
+	start_5v();
+	int n = stub_ntx;
+	open_item( "Readback" );
+	pass();
+	CHECK( stub_ntx == n && s_pe.state == PE_READY );
+	gfx_init( &s_want );
+	gfx_text( &s_want, centre_ink( "no PPS contract" ), 46, "no PPS contract", true );
+	CHECK( said( box_eq( 0, 46, 128, 53 ), "readback fixed", "no PPS contract", 0 ) );
+	(void)take_text();
+}
+
 int main( void )
 {
 	test_view();
@@ -3565,6 +3697,7 @@ int main( void )
 	test_limits();
 	test_scan_list();
 	test_scan_pick();
+	test_scan_notes();
 	test_scan_status();
 	test_scan_rescan();
 	test_review_panel();
@@ -3574,6 +3707,7 @@ int main( void )
 	test_edit_fields();
 	test_presets_panel();
 	test_readback_open();
+	test_readback_fixed();
 	test_readback_panel();
 	test_splash();
 	test_dim();
