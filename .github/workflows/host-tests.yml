@@ -1,0 +1,16 @@
+name: host tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  pps-ctrl:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: firmware/pps-ctrl
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the host tests
+        run: make test
