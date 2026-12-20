@@ -20,7 +20,12 @@
 //   draws a thumb; the text stops before the thumb. An edited Limits
 //   value sits in a dark rounded box on the white row.
 // - Scan charger: one row per PDO, or a centred status text. A press on
-//   a row does nothing. While the screen is open it scans again 3 s
+//   a fixed row requests that voltage and current. A press on a PPS row
+//   requests that profile's minimum voltage and its current. User limits
+//   refuse the whole row. An accepted row shows "PD profile was set to"
+//   and the voltage and current. ok is a white box. A press on it closes
+//   the note and the list stays.
+//   The active contract sends nothing. While the screen is open it scans again 3 s
 //   after each answer or time-out (owner); a later scan updates the list
 //   in place and a failed later scan keeps the last list.
 // - Presets (D51-D53): 10 slots, then an action list (Use, Save) with the
@@ -200,6 +205,9 @@ typedef struct
 	char info[VIEW_MAX + 1];  // Presets action list: slot text
 	char bottom[24];          // Presets action list: "now ..." or a refusal text
 	char res[3][VIEW_MAX + 1]; // Readback: result lines
+	uint8_t pop;               // scan: 0 none, 1 set, else a refusal text
+	uint16_t popMv;            // set note: voltage and current
+	uint16_t popMa;
 	uint8_t phase;             // splash: 0 none, PHASE_BADGE, PHASE_DEV
 	uint16_t mark;             // badge: the draw time in ms
 	uint8_t setBar;            // Set V/I: 0 hidden, else 1 + filled px
@@ -209,6 +217,16 @@ static gfx_t s_front; // what the display shows
 static gfx_t s_back;  // the panel draws here
 static model_t s_drawn; // model of the front buffer
 static bool s_drawnValid;
+static bool s_out; // a meter sample has been given
+static uint32_t s_outSeq;
+static uint32_t s_avgUv; // running mean, microvolts
+static int32_t s_avgUa;  // running mean, microamperes
+static uint16_t s_avgN;
+static uint32_t s_avgT0;
+static bool s_win;  // the average window has a start time
+static bool s_have; // a finished average is on the large digits
+static uint32_t s_showUv;
+static int32_t s_showUa;
 
 static uint8_t s_screen;
 static uint8_t s_cursor;
@@ -243,6 +261,11 @@ static bool s_scanWait;    // our Get_Source_Cap is open (SCR_WAIT)
 static uint8_t s_scanLast; // SCR_* of the last scan of this open that ended
 static bool s_haveList;    // a scan of this open gave capabilities
 static uint32_t s_scanEndMs; // time when the last scan ended
+static bool s_rowPend;       // a row press is not accepted yet (BUSY)
+static uint8_t s_rowIdx;     // that row
+static uint8_t s_pop;        // 0 none, 1 set, else s_preText index
+static uint16_t s_popMv;
+static uint16_t s_popMa;
 
 static uint8_t s_pFirst;     // Presets list: first slot that shows
 static uint8_t s_slot;       // Presets action list: slot
@@ -356,6 +379,14 @@ static void in_force( uint16_t *mv, uint16_t *ma )
 	range( &r );
 	if ( pe->target.kind == CT_PPS )
 	{
+		*mv = pe->target.mv;
+		*ma = pe->target.ma;
+	}
+	else if ( pe->target.kind == CT_FIXED && pe->target.mv != 0u &&
+		!( pe->target.pos == 1u && pe->target.mv == START_MV ) )
+	{
+		// A scan row other than fixed 5 V PDO 1: show that profile.
+		// Fixed 5 V stays the start value (D2).
 		*mv = pe->target.mv;
 		*ma = pe->target.ma;
 	}
@@ -487,6 +518,8 @@ static void scan_open( uint32_t now )
 	s_scanWait = false;
 	s_scanLast = SCR_NONE;
 	s_haveList = false;
+	s_rowPend = false;
+	s_pop = 0;
 }
 
 // Scan charger: ask, wait for the end, ask again PANEL_RESCAN_MS later.
@@ -611,6 +644,29 @@ static void use_step( uint32_t now )
 		s_preMsg = pre_text( &r );
 		s_preMsgMs = now;
 	}
+}
+
+// A row press: BUSY again next pass. The same contract shows no note.
+// An accepted row shows the note until a press. A refusal shows its line.
+static void scan_row_step( void )
+{
+	if ( !s_rowPend || s_screen != SCR_SCAN )
+		return;
+	ctl_set_t r;
+	int res = ctl_set_row( s_rowIdx, &r );
+	if ( res == PE_REQ_BUSY )
+		return;
+	s_rowPend = false;
+	if ( res == PE_REQ_SAME )
+		return;
+	if ( res == PE_REQ_OK )
+	{
+		s_popMv = r.mv;
+		s_popMa = r.ma;
+		s_pop = 1;
+		return;
+	}
+	s_pop = pre_text( &r );
 }
 
 // Not_Supported, or PPS_Status data with neither voltage nor current.
@@ -955,19 +1011,35 @@ static void key_readback( const key_ev_t *ev )
 		rb_ask();
 }
 
-// Scan list (D45): turn = row, a press does nothing, hold = home.
+// Scan list: turn = row, press = that profile, hold = home. On a note the
+// only choice is ok: a press closes it and the list stays. A turn does
+// nothing.
 static void key_scan( const key_ev_t *ev )
 {
 	if ( ev->kind == KEV_LONG )
 	{
+		s_rowPend = false;
+		s_pop = 0;
 		s_screen = SCR_HOME;
 		return;
 	}
-	uint8_t n = scan_rows();
-	if ( ev->kind != KEV_TURN || n == 0 )
+	if ( s_pop )
+	{
+		if ( ev->kind == KEV_SHORT )
+			s_pop = 0;
 		return;
-	s_focus = wrap_step( s_focus, n, ev->steps );
-	scan_clamp( n );
+	}
+	uint8_t n = scan_rows();
+	if ( ev->kind == KEV_TURN && n != 0 )
+	{
+		s_focus = wrap_step( s_focus, n, ev->steps );
+		scan_clamp( n );
+		return;
+	}
+	if ( ev->kind != KEV_SHORT || n == 0 || s_rowPend )
+		return;
+	s_rowIdx = s_focus;
+	s_rowPend = true;
 }
 
 // End of the splash. Developer Mode is only for a knob held at power-up.
@@ -1402,9 +1474,50 @@ static void draw_limits( gfx_t *g, const model_t *m )
 	draw_thumb( g, LIM_ROWS, m->first, vis );
 }
 
+// The note's only choice. "ok" is dark text in a white box. A press closes
+// the note. A later note with two choices uses the same box on the focus.
+static void draw_ok( gfx_t *g )
+{
+	const char *ok = "ok";
+	uint8_t bw = (uint8_t)( gfx_text_w( ok ) - 1u + 10u );
+	uint8_t x = (uint8_t)( ( GFX_W - bw ) / 2u );
+	gfx_fill_round( g, x, 46, bw, 14 );
+	gfx_text( g, (uint8_t)( x + 5u ), 49, ok, false );
+}
+
 static void draw_scan( gfx_t *g, const model_t *m )
 {
 	heading( g, "Scan charger" );
+	if ( m->pop == 1u )
+	{
+		char v[VIEW_MAX + 1], a[VIEW_MAX + 1], line[22];
+		const char *title = "PD profile was set to";
+		view_volts( m->popMv, v );
+		view_amps( m->popMa, a );
+		unsigned n = 0;
+		for ( const char *s = v; *s && n + 1u < sizeof line; s++ )
+			line[n++] = *s;
+		if ( n + 4u < sizeof line )
+		{
+			line[n++] = ' ';
+			line[n++] = '/';
+			line[n++] = ' ';
+		}
+		for ( const char *s = a; *s && n + 1u < sizeof line; s++ )
+			line[n++] = *s;
+		line[n] = 0;
+		gfx_text( g, centre_ink( title ), 14, title, true );
+		gfx_text( g, centre_ink( line ), 26, line, true );
+		draw_ok( g );
+		return;
+	}
+	if ( m->pop )
+	{
+		const char *t = s_preText[m->pop];
+		gfx_text( g, centre_ink( t ), 22, t, true );
+		draw_ok( g );
+		return;
+	}
 	if ( m->msg )
 	{
 		// One status line, centred below the heading (y 10-63).
@@ -1633,6 +1746,9 @@ static void build( model_t *m, uint32_t now )
 		scan_clamp( m->nrow );
 		m->focus = s_focus;
 		m->first = s_first;
+		m->pop = s_pop;
+		m->popMv = s_popMv;
+		m->popMa = s_popMa;
 		for ( uint8_t k = 0; k < m->nrow; k++ )
 			m->pdo[k] = pe->pdo[k];
 		return;
@@ -1661,9 +1777,9 @@ static void build( model_t *m, uint32_t now )
 			uint32_t e = (uint32_t)( now - s_saveMs );
 			if ( e > PANEL_SAVE_MS )
 				e = PANEL_SAVE_MS;
-			// 4 px steps, so the bar does not redraw on every pass.
+			// One pixel per step. The model changes only when the width changes,
+			// so the screen is not drawn on every pass.
 			uint32_t px = ( e * ( SETVI_BAR_W - 2u ) ) / PANEL_SAVE_MS;
-			px &= ~3u;
 			m->setBar = (uint8_t)( 1u + px );
 		}
 		return;
@@ -1686,14 +1802,89 @@ static void build( model_t *m, uint32_t now )
 	}
 	view_range( &r, m->r1, m->r2 );
 	view_contract( pe, s_lastResult, m->st, m->cv, m->ci );
+	// Large digits: measured output. The right-hand voltage and current
+	// stay the set point, with no extra words. The letter on the current
+	// digit is A, from view_amps().
+	if ( !s_out )
+	{
+		s_win = false;
+		s_have = false;
+		s_avgUv = 0;
+		s_avgUa = 0;
+		s_avgN = 0;
+	}
+	else if ( s_avgN != 0u && !s_win )
+	{
+		s_avgT0 = now;
+		s_win = true;
+	}
+	else if ( s_win && s_avgN != 0u && (uint32_t)( now - s_avgT0 ) >= PANEL_METER_MS )
+	{
+		s_showUv = s_avgUv;
+		s_showUa = s_avgUa;
+		s_avgUv = 0;
+		s_avgUa = 0;
+		s_avgN = 0;
+		s_win = false;
+		s_have = true;
+	}
+	if ( s_have )
+	{
+		uint32_t mv = s_showUv / 1000u;
+		int32_t ua = s_showUa < 0 ? 0 : s_showUa;
+		uint32_t ma = (uint32_t)ua / 1000u;
+		if ( mv > 65535u )
+			mv = 65535u;
+		if ( ma > 65535u )
+			ma = 65535u;
+		m->mv = (uint16_t)mv;
+		m->ma = (uint16_t)ma;
+		view_volts( s_mv, m->cv );
+		view_amps( s_ma, m->ci );
+		m->mtag = 0;
+	}
 }
 
 // ------------------------------------------------------------ API
+
+void panel_meter( bool on, uint32_t seq, uint32_t vbus_uV, int32_t current_uA )
+{
+	s_out = on;
+	if ( !on )
+	{
+		s_outSeq = 0;
+		return;
+	}
+	if ( seq == 0u || seq == s_outSeq )
+		return;
+	s_outSeq = seq;
+	if ( s_avgN == 65535u )
+		return;
+	s_avgN++;
+	if ( s_avgN == 1u )
+	{
+		s_avgUv = vbus_uV;
+		s_avgUa = current_uA;
+		return;
+	}
+	if ( vbus_uV >= s_avgUv )
+		s_avgUv += ( vbus_uV - s_avgUv ) / s_avgN;
+	else
+		s_avgUv -= ( s_avgUv - vbus_uV ) / s_avgN;
+	s_avgUa += ( current_uA - s_avgUa ) / (int32_t)s_avgN;
+}
 
 void panel_init( uint32_t now, bool knobHeld )
 {
 	gfx_init( &s_front );
 	s_drawnValid = false;
+	s_out = false;
+	s_outSeq = 0;
+	s_avgUv = 0;
+	s_avgUa = 0;
+	s_avgN = 0;
+	s_win = false;
+	s_have = false;
 	s_screen = SCR_SPLASH;
 	s_t0 = now;
 	s_knob = knobHeld;
@@ -1712,6 +1903,8 @@ void panel_init( uint32_t now, bool knobHeld )
 	s_first = 0;
 	s_lFirst = 0;
 	s_pFirst = 0;
+	s_rowPend = false;
+	s_pop = 0;
 	s_preMsg = 0;
 	s_usePending = false;
 	s_rbAsk = false;
@@ -1806,7 +1999,10 @@ void panel_step( uint32_t now )
 	if ( s_preMsg && (uint32_t)( now - s_preMsgMs ) >= PRE_TEXT_MS )
 		s_preMsg = 0;
 	if ( s_screen == SCR_SCAN )
+	{
+		scan_row_step();
 		scan_step( now );
+	}
 	rb_step( now );
 	follow_target();
 

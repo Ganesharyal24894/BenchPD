@@ -31,6 +31,17 @@ int ctl_set_5v( void )
 	return pe_request_5v( s_pe );
 }
 
+int ctl_set_row( uint8_t index, ctl_set_t *r )
+{
+	r->mv = 0;
+	r->ma = 0;
+	r->sel.result = SEL_NO_PPS;
+	r->sel.pos = 0;
+	r->sel.limit = 0;
+	r->result = pe_request_row( s_pe, index, &r->mv, &r->ma, &r->sel );
+	return r->result;
+}
+
 void ctl_set_limits( const pps_user_t *u )
 {
 	pe_set_user_limits( s_pe, u );

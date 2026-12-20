@@ -8,6 +8,8 @@
 #include "lib/out.h"
 #include "pd/pd_phy.h"
 
+static bool row_contract( const pe_t *pe, uint8_t index, pd_contract_t *c );
+
 static void enter( pe_t *pe, uint8_t state, uint32_t now )
 {
 	pe->state = state;
@@ -38,8 +40,9 @@ static void print_contract( const pd_contract_t *c )
 }
 
 // Fixed 5 V contract for PDO 1. PD32 section 6.4.1.1 item 1: the vSafe5V
-// Fixed PDO is always the first PDO. The check makes sure that this
-// firmware never requests a fixed PDO above 5 V.
+// Fixed PDO is always the first PDO. Boot, a failed keep-alive and a PPS
+// set point that no longer fits use this contract. A scan row can request
+// another fixed PDO.
 static bool contract_fixed5( const pe_t *pe, pd_contract_t *c )
 {
 	if ( pe->npdo == 0 )
@@ -76,6 +79,7 @@ static void set_target( pe_t *pe, const pd_contract_t *c )
 static void target_fixed5( pe_t *pe )
 {
 	pd_contract_t c;
+	pe->pinPos = 0;
 	if ( contract_fixed5( pe, &c ) )
 		set_target( pe, &c );
 }
@@ -149,6 +153,7 @@ static bool target_pps_at( pe_t *pe, int32_t mv, uint16_t ma )
 		return false;
 	if ( mv == pe->target.mv && ma == pe->target.ma && pe->target.kind == CT_PPS )
 		return true; // inside: no change
+	pe->pinPos = 0;
 	pd_sel_t sel;
 	pd_select_apdo( pe->pdo, pe->npdo, (uint16_t)mv, ma, &sel );
 	if ( sel.result != SEL_OK || pe->rev < PD_REV_30 )
@@ -167,13 +172,27 @@ static bool pps_inside( const pe_t *pe, const pd_contract_t *c )
 	return c->ma >= PPS_MIN_MA && c->ma <= pd_pps_eff_max_ma( pe->pdo, pe->npdo, &pe->user, c->mv );
 }
 
+// A fixed profile other than 5 V PDO 1 whose voltage is outside the user
+// limits. Fixed 5 V stays (D37).
+static bool fixed_v_out( const pe_t *pe )
+{
+	if ( !pe->user.on || pe->target.kind != CT_FIXED || pe->target.mv == 0u )
+		return false;
+	if ( pe->target.pos == 1u && pe->target.mv == 5000u )
+		return false;
+	return pe->target.mv < pe->user.minMv || pe->target.mv > pe->user.maxMv;
+}
+
 // Keep a PPS target inside the effective range after a user change of the
 // limits (control panel D36): mv into the range, out of a gap toward the
 // inside, then ma down to the limit at mv (D3). A raised min V moves the
-// set point up: the user asked for it. No fit: fixed 5 V (D38).
+// set point up: the user asked for it. A fixed profile outside the new
+// voltage limits takes the same cut. No fit: fixed 5 V (D38).
 static void limit_target( pe_t *pe )
 {
-	if ( pe->target.kind != CT_PPS || pe->npdo == 0 )
+	if ( pe->npdo == 0 )
+		return;
+	if ( pe->target.kind != CT_PPS && !fixed_v_out( pe ) )
 		return;
 	pps_range_t r;
 	pd_pps_eff_range( pe->pdo, pe->npdo, &pe->user, &r );
@@ -238,6 +257,7 @@ static void to_default( pe_t *pe, uint32_t now )
 	pe->target.kind = CT_FIXED;
 	pe->target.pos = 1;
 	pe->targetPending = false;
+	pe->pinPos = 0;
 	pe->ngActive = false;
 	pe->capsReqDue = false;
 	pe->srcCapDue = false; // the capabilities come again after the reset
@@ -373,7 +393,18 @@ static void on_caps( pe_t *pe, const pd_msg_t *m, uint32_t now )
 	bool wasPps = pe->target.kind == CT_PPS;
 	bool fallback = !caps_target( pe ) && wasPps;
 	pd_contract_t want;
-	if ( pe->target.kind == CT_PPS )
+	bool kept = false;
+	// A scan row keeps its object position when that PDO still matches.
+	if ( pe->pinPos >= 1u && row_contract( pe, (uint8_t)( pe->pinPos - 1u ), &want ) &&
+		want.kind == pe->target.kind && want.mv == pe->target.mv &&
+		( want.kind != CT_PPS || ( want.ma == pe->target.ma && pe->rev >= PD_REV_30 && pps_inside( pe, &pe->target ) ) ) )
+	{
+		pe->target = want;
+		kept = true;
+	}
+	else if ( pe->pinPos )
+		pe->pinPos = 0;
+	if ( !kept && pe->target.kind == CT_PPS )
 	{
 		pd_sel_t sel;
 		pd_select_apdo( pe->pdo, pe->npdo, pe->target.mv, pe->target.ma, &sel );
@@ -385,7 +416,7 @@ static void on_caps( pe_t *pe, const pd_msg_t *m, uint32_t now )
 		else
 			fallback = true;
 	}
-	if ( pe->target.kind != CT_PPS || fallback )
+	if ( !kept && ( pe->target.kind != CT_PPS || fallback ) )
 	{
 		if ( !contract_fixed5( pe, &want ) )
 		{
@@ -395,6 +426,7 @@ static void on_caps( pe_t *pe, const pd_msg_t *m, uint32_t now )
 			return;
 		}
 		pe->target = want;
+		pe->pinPos = 0;
 	}
 
 	// The Request goes out first (time critical), the text after it.
@@ -937,6 +969,7 @@ int pe_request_pps( pe_t *pe, uint16_t mv, uint16_t ma, pd_sel_t *sel )
 		return r;
 	pd_contract_t c;
 	contract_pps( &c, sel->pos, mv, ma );
+	pe->pinPos = 0;
 	if ( pe->active.kind == CT_PPS && pe->active.rdo == c.rdo )
 	{
 		// The active contract: no Request (control panel D34).
@@ -980,6 +1013,74 @@ bool pe_flash_ok( const pe_t *pe, uint32_t now )
 	return true;
 }
 
+// The contract a scan row asks for. false: not a fixed PDO or a PPS APDO.
+// One copy: on_caps and pe_request_row both use it.
+static bool __attribute__( ( noinline ) ) row_contract( const pe_t *pe, uint8_t index, pd_contract_t *c )
+{
+	if ( index >= pe->npdo || index >= PD_MAX_OBJ )
+		return false;
+	pd_pdo_info_t info;
+	pd_pdo_decode( pe->pdo[index], &info );
+	uint8_t pos = (uint8_t)( index + 1u );
+	if ( info.kind == PDO_KIND_FIXED && info.maxMv != 0u && info.maxMa != 0u )
+	{
+		c->kind = CT_FIXED;
+		c->pos = pos;
+		c->mv = info.maxMv;
+		c->ma = info.maxMa;
+		c->rdo = pd_rdo_fixed( pos, info.maxMa );
+		return true;
+	}
+	if ( info.kind != PDO_KIND_PPS || info.minMv > info.maxMv || info.maxMa < PPS_MIN_MA )
+		return false;
+	uint16_t mv = pd_pps_low_mv( info.minMv );
+	mv = (uint16_t)( ( ( mv + PPS_STEP_MV - 1u ) / PPS_STEP_MV ) * PPS_STEP_MV );
+	if ( mv > info.maxMv )
+		return false;
+	c->kind = CT_PPS;
+	c->pos = pos;
+	c->mv = mv;
+	c->ma = info.maxMa;
+	c->rdo = pd_rdo_pps( pos, mv, info.maxMa );
+	return true;
+}
+
+int pe_request_row( pe_t *pe, uint8_t index, uint16_t *mv, uint16_t *ma, pd_sel_t *sel )
+{
+	*mv = 0;
+	*ma = 0;
+	sel->result = SEL_V_RANGE;
+	sel->pos = 0;
+	sel->limit = 0;
+	int r = can_request( pe );
+	if ( r != PE_REQ_OK )
+		return r;
+	pd_contract_t c;
+	if ( !row_contract( pe, index, &c ) )
+		return PE_REQ_REFUSED;
+	if ( c.kind == CT_PPS && pe->rev < PD_REV_30 )
+		return PE_REQ_REV20;
+	*mv = c.mv;
+	*ma = c.ma;
+	if ( pe->user.on && ( c.mv < pe->user.minMv || c.mv > pe->user.maxMv || c.ma > pe->user.maxMa ) )
+	{
+		sel->result = SEL_LIMIT;
+		return PE_REQ_REFUSED;
+	}
+	sel->result = SEL_OK;
+	sel->pos = c.pos;
+	if ( pe->active.kind == c.kind && pe->active.rdo == c.rdo )
+	{
+		pe->target = pe->active;
+		pe->targetPending = false;
+		return PE_REQ_SAME;
+	}
+	pe->target = c;
+	pe->pinPos = c.pos;
+	pe->targetPending = true;
+	return PE_REQ_OK;
+}
+
 int pe_request_5v( pe_t *pe )
 {
 	int r = can_request( pe );
@@ -988,6 +1089,7 @@ int pe_request_5v( pe_t *pe )
 	pd_contract_t c;
 	if ( !contract_fixed5( pe, &c ) )
 		return PE_REQ_BAD_PDO;
+	pe->pinPos = 0;
 	if ( pe->active.kind == CT_FIXED && pe->active.rdo == c.rdo )
 	{
 		pe->target = c;

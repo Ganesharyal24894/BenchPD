@@ -102,8 +102,9 @@ typedef struct
 
 	pd_contract_t active;  // explicit contract now in place
 	pd_contract_t pending; // contract in the Request that was sent last
-	pd_contract_t target;  // what the user wants (fixed 5 V or a PPS point)
+	pd_contract_t target;  // what the user wants (fixed 5 V, a scan row, or a PPS point)
 	bool targetPending;    // target differs from active: send a Request
+	uint8_t pinPos;        // scan row: object position to keep (0: choose an APDO)
 	uint8_t reqReason;     // REQ_* of the pending Request
 
 	uint32_t stateMs;      // time of the state entry
@@ -160,6 +161,14 @@ int pe_check_pps( const pe_t *pe, uint16_t mv, uint16_t ma, pd_sel_t *sel );
 
 // Ask for the fixed 5 V PDO 1.
 int pe_request_5v( pe_t *pe );
+
+// Ask for one Source PDO from the scan list. index is 0 .. npdo-1.
+// A fixed PDO uses its voltage and its current. A PPS APDO uses its
+// minimum voltage and its current. With the user limits on, a voltage
+// below min V or above max V, or a current above max I, returns
+// PE_REQ_REFUSED and SEL_LIMIT and sends nothing. The active contract
+// returns PE_REQ_SAME. *mv and *ma receive the row voltage and current.
+int pe_request_row( pe_t *pe, uint8_t index, uint16_t *mv, uint16_t *ma, pd_sel_t *sel );
 
 // User limits (control panel D36): store a copy, then move a PPS target
 // that is outside the effective range to the inside (or to fixed 5 V when

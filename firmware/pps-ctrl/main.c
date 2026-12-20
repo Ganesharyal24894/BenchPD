@@ -9,7 +9,8 @@
  * WCH EVT USBPD_SNK example.
  *
  * Behaviour:
- * 1. At attach, request the fixed 5 V PDO 1. Never a fixed PDO above 5 V.
+ * 1. At attach, request the fixed 5 V PDO 1. A scan row can request
+ *    another fixed PDO, or a PPS profile at its minimum voltage.
  * 2. Shell commands (set, 5v, status, caps, limit, help): on the UART of
  *    the debug header in normal mode, on the SDI terminal (minichlink -T)
  *    in service mode (encoder switch PA5 pressed at reset).
@@ -41,6 +42,7 @@
 #include "board/encoder.h"
 #include "board/flash.h"
 #include "board/i2c_bb.h"
+#include "board/ina228.h"
 #include "board/sdi.h"
 #include "board/uart.h"
 
@@ -169,10 +171,6 @@ int main( void )
 	out_puts( "Type help for the commands.\r\n" );
 
 	bool displayLine = false; // the display line is printed once
-	// One address per pass. INA228 (SLYS021A): 0x40-0x4F, manufacturer ID
-	// register 0x3E is 0x5449, device ID register 0x3F bits 15-4 are 0x228.
-	uint8_t scanAddr = 0;
-	bool inaFound = false;
 	uint32_t ledPs = 0;
 	uint32_t ledPps = 0;
 	uint8_t ledScan = SCR_NONE;
@@ -214,43 +212,14 @@ int main( void )
 		panel_step( now );
 		settings_step( now ); // at most one flash step, in a quiet PD time
 		display_set_dim( panel_dim() ); // D57
-		// Bus scan before the display chunk, so the two transfers do not overlap.
-		if ( scanAddr < 0x78u )
+		// One INA228 transfer, before the display chunk.
+		ina228_step();
 		{
-			if ( scanAddr < 0x08u )
-			{
-				scanAddr = 0x08u;
-				out_puts( "I2C scan\r\n" );
-			}
-			uint8_t a = scanAddr++;
-			if ( i2c_write( a, 0, 0 ) )
-			{
-				if ( a < 0x40u || a > 0x4Fu )
-					out_printf( "I2C 0x%02x ack\r\n", (unsigned)a );
-				else
-				{
-					uint8_t b[2];
-					uint16_t mfg = 0, dev = 0;
-					bool ok = i2c_read( a, 0x3Eu, b, 2 );
-					if ( ok )
-						mfg = (uint16_t)( ( (uint16_t)b[0] << 8 ) | b[1] );
-					bool dok = ok && i2c_read( a, 0x3Fu, b, 2 );
-					if ( dok )
-						dev = (uint16_t)( ( (uint16_t)b[0] << 8 ) | b[1] );
-					if ( dok && mfg == 0x5449u && ( dev >> 4 ) == 0x228u )
-					{
-						inaFound = true;
-						out_printf( "I2C 0x%02x INA228 dev=%04x\r\n", (unsigned)a, (unsigned)dev );
-					}
-					else if ( dok )
-						out_printf( "I2C 0x%02x ack mfg=%04x dev=%04x\r\n", (unsigned)a, (unsigned)mfg,
-							(unsigned)dev );
-					else
-						out_printf( "I2C 0x%02x ack id unread\r\n", (unsigned)a );
-				}
-			}
-			if ( scanAddr == 0x78u && !inaFound )
-				out_puts( "INA228 not found\r\n" );
+			const ina228_sample_t *m = ina228_sample();
+			if ( m )
+				panel_meter( true, m->seq, m->vbus_uV, m->current_uA );
+			else
+				panel_meter( false, 0, 0, 0 );
 		}
 		display_poll( panel_gfx(), now ); // one chunk at most, last
 		// The display can answer some ms after the start: print the result when

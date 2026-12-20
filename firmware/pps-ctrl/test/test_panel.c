@@ -471,6 +471,30 @@ static bool scan_list_is( const char *const *rows, int n, int focus, int first )
 	return said( box_eq( 0, 0, 128, 64 ), "scan list", what, 0 );
 }
 
+// The scan note: light message, "ok" dark in a white box.
+static void want_ok( void )
+{
+	const char *ok = "ok";
+	uint8_t bw = (uint8_t)( gfx_text_w( ok ) - 1u + 10u );
+	uint8_t x = (uint8_t)( ( 128u - bw ) / 2u );
+	gfx_fill_round( &s_want, x, 46, bw, 14 );
+	gfx_text( &s_want, (uint8_t)( x + 5u ), 49, ok, false );
+}
+
+static bool scan_pop_is( const char *l1, const char *l2 )
+{
+	draw_heading( "Scan charger" );
+	if ( l1 && l1[0] )
+	{
+		gfx_text( &s_want, centre_ink( l1 ), 14, l1, true );
+		gfx_text( &s_want, centre_ink( l2 ), 26, l2, true );
+	}
+	else if ( l2 && l2[0] )
+		gfx_text( &s_want, centre_ink( l2 ), 22, l2, true );
+	want_ok();
+	return said( box_eq( 0, 0, 128, 64 ), "scan note", l2, 0 );
+}
+
 // The screen now: home (rule at y 27), Set V/I (title), Limits and scan
 // (heading).
 static bool on_home( void )
@@ -1413,6 +1437,23 @@ static void test_home_menu( void )
 	CHECK( state_is( "5V fixed", "5.00V", "3.00A" ) && home_range( OWN_R1, "max 3.00A" ) );
 	CHECK( menu_is( "Scan charger" ) );
 	CHECK( no_redraw() );
+	// Measured output on the large digits. The right column is the set
+	// point, 5.00 V and 1.00 A, not the 3.00 A contract. The current digit
+	// ends in A.
+	panel_meter( true, 1, 5163000u, 0 );
+	panel_step( stub_now );
+	CHECK( home_v( "5.00V" ) && home_i( "1.00A" ) ); // the window has just opened
+	panel_meter( true, 2, 6000000u, 0 );
+	panel_step( stub_now );
+	CHECK( home_v( "5.00V" ) );
+	panel_step( stub_now + PANEL_METER_MS );
+	// Mean of 5.163 V and 6.000 V. The right column is still the set point.
+	CHECK( home_v( "5.58V" ) && home_i( "0.00A" ) );
+	CHECK( state_is( "5V fixed", "5.00V", "1.00A" ) );
+	panel_meter( false, 0, 0, 0 );
+	panel_step( stub_now );
+	CHECK( home_v( "5.00V" ) && home_i( "1.00A" ) );
+	CHECK( state_is( "5V fixed", "5.00V", "3.00A" ) );
 
 	// One menu row: right = next item through the 6 items of the test
 	// build, left = previous item, wrap.
@@ -1503,8 +1544,8 @@ static void test_setvi_edit( void )
 	CHECK( gfx_get( panel_gfx(), 8, 50 ) && !gfx_get( panel_gfx(), 9, 51 ) );
 	run( PANEL_SAVE_MS ); // to 2999 ms
 	CHECK( stub_ntx == n && !s_pe.targetPending && sv_v( "5.10V", true, true ) );
-	CHECK( gfx_get( panel_gfx(), 9, 51 ) && gfx_get( panel_gfx(), 116, 51 ) );
-	CHECK( !gfx_get( panel_gfx(), 117, 51 ) );
+	CHECK( gfx_get( panel_gfx(), 9, 51 ) && gfx_get( panel_gfx(), 117, 51 ) );
+	CHECK( !gfx_get( panel_gfx(), 118, 51 ) );
 	run( 1 ); // 3000 ms: the send
 	CHECK( s_pe.targetPending && sv_v( "5.10V", true, false ) ); // list mode, pointer on V
 	CHECK( !gfx_get( panel_gfx(), 8, 50 ) );
@@ -1817,7 +1858,7 @@ static void test_scan_list( void )
 	CHECK( scan_list_is( OWN_ROWS, 5, 4, 1 ) );
 	clicks( 1 ); // row 5 right: row 1
 	CHECK( scan_list_is( OWN_ROWS, 5, 0, 0 ) );
-	// A press does nothing; hold: home.
+	// The active 5 V row sends nothing and shows no note. Hold: home.
 	int n = stub_ntx;
 	press();
 	CHECK( scan_list_is( OWN_ROWS, 5, 0, 0 ) && stub_ntx == n );
@@ -3408,6 +3449,108 @@ static void test_wake( void )
 	(void)take_text();
 }
 
+// A press on a scan row requests that profile. Limits refuse the row.
+// The note stays until a press, and the list stays open.
+static void test_scan_pick( void )
+{
+	g_scan_own();
+	clicks( 1 ); // fixed 9 V / 3 A
+	int n = stub_ntx;
+	press();
+	CHECK( scan_pop_is( "PD profile was set to", "9.00V / 3.00A" ) );
+	CHECK( s_pe.target.kind == CT_FIXED && s_pe.target.pos == 2 && s_pe.target.mv == 9000 && s_pe.target.ma == 3000 );
+	CHECK( s_pe.targetPending && s_pe.pinPos == 2 );
+	clicks( 1 ); // a turn does not close the note and does not move the row
+	CHECK( scan_pop_is( "PD profile was set to", "9.00V / 3.00A" ) );
+	pass();
+	CHECK( s_pe.state == PE_WAIT_ACCEPT && stub_ntx == n + 1 );
+	accept_and_ready();
+	panel_step( stub_now );
+	CHECK( s_pe.active.kind == CT_FIXED && s_pe.active.pos == 2 && s_pe.active.mv == 9000 && s_pe.active.ma == 3000 );
+	press();
+	CHECK( scan_list_is( OWN_ROWS, 5, 1, 0 ) && !on_home() );
+
+	// The same row again: no Request and no note.
+	n = stub_ntx;
+	press();
+	pass();
+	CHECK( scan_list_is( OWN_ROWS, 5, 1, 0 ) && stub_ntx == n && !s_pe.targetPending );
+
+	// A later scan keeps this fixed PDO.
+	s_srcPdo = BENCH_PDO;
+	s_srcN = 5;
+	s_srcMute = s_srcNotSup = false;
+	src_run( 4000 );
+	CHECK( s_pe.active.kind == CT_FIXED && s_pe.active.mv == 9000 && s_pe.active.pos == 2 && s_pe.pinPos == 2 );
+
+	// PPS row: that APDO's minimum and its current, not the lower APDO.
+	clicks( 3 ); // row 5: 3.3-11 V / 2.75 A
+	press();
+	char vi[24];
+	snprintf( vi, sizeof vi, "%u.%02uV / 2.75A", (unsigned)( MIN_MV / 1000u ), (unsigned)( ( MIN_MV % 1000u ) / 10u ) );
+	CHECK( scan_pop_is( "PD profile was set to", vi ) );
+	CHECK( s_pe.target.kind == CT_PPS && s_pe.target.pos == 5 && s_pe.target.mv == MIN_MV && s_pe.target.ma == 2750 );
+	pass();
+	accept_and_ready();
+	panel_step( stub_now );
+	CHECK( s_pe.active.pos == 5 && s_pe.active.mv == MIN_MV && s_pe.active.ma == 2750 && RDO_POS( s_pe.active.rdo ) == 5 );
+	press();
+	CHECK( scan_list_is( OWN_ROWS, 5, 4, 1 ) );
+	src_run( 4000 );
+	CHECK( s_pe.active.kind == CT_PPS && s_pe.active.pos == 5 && s_pe.active.mv == MIN_MV );
+
+	// Current above max I refuses the whole fixed row. Voltage is inside.
+	g_scan_own();
+	shell_limits( "5 21 2", true );
+	clicks( 1 );
+	n = stub_ntx;
+	press();
+	pass();
+	CHECK( scan_pop_is( "", "outside user limits" ) && stub_ntx == n && s_pe.active.mv == 5000 );
+	press();
+	CHECK( scan_list_is( OWN_ROWS, 5, 1, 0 ) );
+
+	// 12 V is above max V. 9 V / 3 A is exactly on the limits: it is sent.
+	g_scan_own();
+	shell_limits( "5 9 3", true );
+	clicks( 2 );
+	n = stub_ntx;
+	press();
+	pass();
+	CHECK( scan_pop_is( "", "outside user limits" ) && stub_ntx == n );
+	press();
+	clicks( -1 );
+	press();
+	CHECK( scan_pop_is( "PD profile was set to", "9.00V / 3.00A" ) );
+	pass();
+	accept_and_ready();
+	panel_step( stub_now );
+	CHECK( s_pe.active.mv == 9000 && s_pe.active.ma == 3000 );
+	press();
+
+	// A PPS minimum below min V refuses the row.
+	g_scan_own();
+	shell_limits( "5 21 5", true );
+	clicks( 3 );
+	n = stub_ntx;
+	press();
+	pass();
+	CHECK( scan_pop_is( "", "outside user limits" ) && stub_ntx == n && s_pe.active.kind == CT_FIXED );
+	press();
+	CHECK( scan_list_is( OWN_ROWS, 5, 3, 0 ) );
+
+	// Home shows the fixed profile, not the 5 V start value.
+	g_scan_own();
+	clicks( 1 );
+	press();
+	pass();
+	accept_and_ready();
+	panel_step( stub_now );
+	hold();
+	CHECK( on_home() && state_is( "9V fixed", "9.00V", "3.00A" ) && home_v( "9.00V" ) && home_i( "3.00A" ) );
+	(void)take_text();
+}
+
 int main( void )
 {
 	test_view();
@@ -3421,6 +3564,7 @@ int main( void )
 	test_gap();
 	test_limits();
 	test_scan_list();
+	test_scan_pick();
 	test_scan_status();
 	test_scan_rescan();
 	test_review_panel();

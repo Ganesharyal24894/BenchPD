@@ -10,8 +10,9 @@ Contract: `notes/pps-control/requirements.md`. Design notes:
 
 ## What it does
 
-- At plug-in, the board requests the fixed 5 V PDO 1. It never requests a
-  fixed PDO above 5 V.
+- At plug-in, the board requests the fixed 5 V PDO 1. A press on a Scan
+  charger row requests that profile: a fixed PDO at its listed voltage and
+  current, or a PPS profile at its minimum voltage and its listed current.
 - A `set` command requests a PPS APDO with your voltage and current limit.
 - In PPS mode, the board sends the same Request each 5 s (keep-alive).
 - After a Hard Reset or a restart, the output goes back to 5 V.
@@ -130,8 +131,15 @@ Encoder (a hold is 0.7 s and acts at 0.7 s, not at the release):
 - Limits: a press on the first row switches the limits on or off at
   once. The rows min V, max V and max I set the user limits (100 mV and
   50 mA steps; min V is not above max V). The bottom line shows the
-  charger range with no floor and no limits.
-- Scan charger: asks the charger for its PDOs and shows them.
+  charger range with no floor and no limits. A fixed profile whose
+  voltage is outside the new limits is cut to the new limit. Fixed 5 V
+  stays.
+- Scan charger: asks the charger for its PDOs and shows them. A press on
+  a row requests that profile. With the limits on, a voltage below min V
+  or above max V, or a current above max I, shows a note and sends
+  nothing. An accepted row shows `PD profile was set to` and the voltage
+  and current. `ok` is a white box. A press on it closes the note and
+  the list stays. The row that is already the contract sends nothing.
 - Presets: 10 slots (defaults: 3.30 V, 4.20 V, 5.00 V and 12.00 V at
   1.00 A; slots 5-10 empty). `n/a` marks a slot that the charger or the
   user limits do not allow now. A press on a slot opens its actions:
@@ -298,9 +306,11 @@ Replies:
 ## Limits
 
 - Voltage: the APDO minimum (or `PPS_V_FLOOR_MV`, if higher) to the APDO
-  maximum, in 20 mV steps.
+  maximum, in 20 mV steps. The board image uses no voltage floor. A minimum
+  such as 4.0 V is a user limit (`limit`), set when it is needed.
 - Current limit: 1.00 A to the APDO maximum, in 50 mA steps.
-- Only PPS APDOs that the charger offers. Only fixed PDO 1 (5 V).
+- A `set` command uses only PPS APDOs. A scan row can also request a
+  fixed PDO at its listed voltage. Boot still requests fixed PDO 1 (5 V).
 - With SB1 open, keep VBUS at 4.0 V or more (research.md P4). Below that,
   the MCU supply can fall below 3.0 V, the keep-alive stops and the charger
   resets.

@@ -31,6 +31,9 @@ int ctl_set_pps( uint32_t mvIn, uint32_t maIn, ctl_set_t *r );
 // pe_request_5v(). Return PE_REQ_*.
 int ctl_set_5v( void );
 
+// One scan-list row (0 .. npdo-1): pe_request_row(). Return r->result.
+int ctl_set_row( uint8_t index, ctl_set_t *r );
+
 // User limits (control panel D36): pe_set_user_limits(), then a save of
 // the snapshot with the new limits (settings_save(); the flash write comes
 // later, D42).

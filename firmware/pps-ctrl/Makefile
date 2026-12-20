@@ -52,7 +52,7 @@ ADDITIONAL_C_FILES := src/lib/crc32.c src/pd/pd_msg.c src/board/pd_phy.c src/pd/
 	src/app/cmd.c src/lib/out.c src/app/console.c src/board/sdi.c src/pd/pps_limits.c \
 	src/app/ctl.c src/app/report.c src/board/board.c \
 	src/lib/gfx.c src/lib/font5x7.c src/app/keys.c src/app/view.c src/app/panel.c \
-	src/board/i2c_bb.c src/board/display.c src/board/encoder.c src/board/flash.c \
+	src/board/i2c_bb.c src/board/ina228.c src/board/display.c src/board/encoder.c src/board/flash.c \
 	src/app/settings.c src/board/uart.c
 
 # Compiler (pd-detect decision D13).

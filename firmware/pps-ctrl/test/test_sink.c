@@ -641,6 +641,23 @@ static void test_policy_limits( void )
 	CHECK( pe_request_pps( &s_pe, 9000, 1500, &sel ) == PE_REQ_REFUSED && sel.result == SEL_LIMIT );
 	CHECK( rdos_inside( n ) );
 	(void)take_text();
+
+	// A fixed profile above the new max V is cut to that max.
+	bring_up();
+	uint16_t mv, ma;
+	CHECK( pe_request_row( &s_pe, 2, &mv, &ma, &sel ) == PE_REQ_OK );
+	CHECK( mv == 12000 && ma == 2500 );
+	step();
+	accept_and_ready();
+	CHECK( s_pe.active.kind == CT_FIXED && s_pe.active.mv == 12000 );
+	limits( true, 4000, 9000, 5000 );
+	CHECK( s_pe.target.kind == CT_PPS && s_pe.target.mv == 9000 && s_pe.target.ma == 2500 );
+	CHECK( s_pe.targetPending && s_pe.pinPos == 0 );
+	step();
+	CHECK( last_tx()->obj[0] == pd_rdo_pps( 5, 9000, 2500 ) );
+	accept_and_ready();
+	CHECK( s_pe.active.mv == 9000 && s_pe.active.ma == 2500 );
+	(void)take_text();
 }
 
 // Shell: limit command, set replies, status and help lines (D34, D44).

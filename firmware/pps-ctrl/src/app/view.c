@@ -76,7 +76,21 @@ void view_contract( const pe_t *pe, int lastUserResult, char st[VIEW_MAX + 1], c
 	else if ( pe->active.kind == CT_PPS )
 		put_s( &l, pe->targetPending ? "PPS" : "PPS OK" );
 	else if ( pe->active.kind == CT_FIXED )
-		put_s( &l, "5V fixed" ); // the only fixed PDO that this firmware requests
+	{
+		// Fixed 5 V keeps the short word. Another fixed PDO shows its voltage.
+		if ( pe->active.mv == 5000u )
+			put_s( &l, "5V fixed" );
+		else
+		{
+			put_u( &l, pe->active.mv / 1000u );
+			if ( pe->active.mv % 1000u )
+			{
+				put_c( &l, '.' );
+				put_c( &l, (char)( '0' + ( pe->active.mv % 1000u ) / 100u ) );
+			}
+			put_s( &l, "V fixed" );
+		}
+	}
 	else
 		put_s( &l, "waiting" );
 }
