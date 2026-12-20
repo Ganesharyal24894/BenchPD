@@ -1,5 +1,9 @@
 # BenchPD
 
+<p align="center">
+  <img src="logo.png" width="200" alt="BenchPD">
+</p>
+
 Turn a USB-C PPS charger into a programmable bench supply.
 
 BenchPD is firmware for a small WeAct CH32X035F8U6 board. The board acts as a
